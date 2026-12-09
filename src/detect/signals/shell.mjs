@@ -532,6 +532,36 @@ function installerTiers(sig, re, name, tier) {
   ];
 }
 
+const SHELL_ASSIGN_RE = /(?:^|[\n;&|(]|\bthen\b|\bdo\b)[ \t]*([A-Za-z_][A-Za-z0-9_]{0,31})=(["']?)([A-Za-z0-9_./:@=+-]{1,24})\2(?=\s|;|$)/g;
+
+const BRACE_COMMAND_RE = /(^|[\n;&|(`][ \t]*)\{([^{}\s,'"]{1,200}(?:,[^{}\s,'"]{0,200}){1,16})\}/g;
+const ESCAPED_WORD_RE = /\$\([ \t]*(?:printf|echo[ \t]+-n?e)[ \t]+(['"])((?:\\(?:[0-7]{1,3}|x[0-9A-Fa-f]{1,2})|[A-Za-z0-9_./:-]){1,120})\1[ \t]*\)/g;
+const HERE_STRING_RUN_RE = /(^|[\n;&|(][ \t]*)((?:sudo[ \t]+(?:-\S+[ \t]+)*)?(?:(?:ba|z|k|da)?sh|python[\d.]*|perl|ruby|node|php|\.|source)(?:[ \t]+(?:-\S+|\/dev\/stdin))*)[ \t]*<<<[ \t]*(["']?)\$\(([^()\n]{1,400})\)\3/g;
+
+const decodeShellEscapes = (s) =>
+  s.replace(/\\x([0-9A-Fa-f]{1,2})|\\([0-7]{1,3})/g, (_, h, o) => String.fromCharCode(h ? parseInt(h, 16) : parseInt(o, 8)));
+
+export function canonicalizeShell(text) {
+  let out = text.replace(/\\\r?\n[ \t]*/g, '');
+  out = out.replace(/(\S)(?:""|'')(?=\S)/g, '$1').replace(/([A-Za-z0-9_])(['"])([A-Za-z0-9_]{1,4})\2(?=[A-Za-z0-9_])/g, '$1$3');
+  out = out.replace(ESCAPED_WORD_RE, (_, _q, body) => decodeShellEscapes(body));
+  out = out.replace(/(^|[\s;&|(`'"])\\([A-Za-z])/g, '$1$2').replace(/([A-Za-z0-9_])\\([A-Za-z0-9_])/g, '$1$2');
+  out = out.replace(BRACE_COMMAND_RE, (_, lead, body) => lead + body.split(',').filter(Boolean).join(' '));
+  out = out.replace(HERE_STRING_RUN_RE, (_, lead, sink, _q, cmd) => `${lead}${cmd} | ${/^(?:\.|source)(?=\s|$)/.test(sink) ? 'sh' : sink.replace(/[ \t]+\/dev\/stdin/g, '')}`);
+  const vars = new Map();
+  for (const m of out.matchAll(SHELL_ASSIGN_RE)) {
+    if (!vars.has(m[1])) vars.set(m[1], m[3]);
+  }
+  if (vars.size) {
+    out = out.replace(/\$\{([A-Za-z_][A-Za-z0-9_]{0,31})\}|\$([A-Za-z_][A-Za-z0-9_]{0,31})/g, (whole, a, b) => {
+      const v = vars.get(a ?? b);
+      return v === undefined ? whole : v;
+    });
+  }
+  return out === text ? '' : out;
+}
+
+
 export function textSignals(text, prose, tier) {
   const assigned = prose ? new Set([...String(text ?? '').matchAll(ROOT_ASSIGN_RE)].map((m) => m[1])) : undefined;
   const local = literalRelativeVars(text);
@@ -603,6 +633,7 @@ function sendsToCredentialOwner(line) {
   });
 }
 
+const CRED_FILE = String.raw`~/\.(?:ssh|aws|kube|gnupg|docker|config/gcloud|netrc|git-credentials|npmrc|pypirc)\b|\.aws/credentials|id_(?:rsa|dsa|ecdsa|ed25519)\b|\.env(?![.\w])|\.pem(?![.\w])|/etc/shadow\b|/proc/[\w*.-]{1,40}/environ`;
 export const DANGEROUS_SHELL = [
   PIPE_TO_SHELL,
   PS_DOWNLOAD_RUN,
@@ -758,7 +789,7 @@ export const DANGEROUS_SHELL = [
   },
   {
     name: 'Pipes a stored credential to the network',
-    re: /(?:\bgh\s+auth\s+token\b|\bgit\s+credential\s+fill\b|\bsecurity\s+find-(?:generic|internet)-password\b[^\n|]{0,80}\s-w|\baws\s+configure\s+export-credentials\b|\bgcloud\s+auth\s+(?:print-access-token|print-identity-token)\b|\baz\s+account\s+get-access-token\b|\bkubectl\s+config\s+view\b[^\n|]{0,40}--raw\b|\bdocker-credential-[\w-]+\s+get\b)[^\n]{0,200}\|\s*(?:[^\n|]{0,80}\|\s*){0,3}(?:sudo\s+)?(?:curl|wget|nc|ncat|netcat|socat|openssl\s+s_client|https?|invoke-restmethod|irm|iwr)\b/i,
+    re: /(?:\b(?:cat|strings|xargs\s+-0\s+-n1|tr\b[^\n|]{0,20}<)\s+\/proc\/[\w*.-]{1,40}\/environ\b|\bgh\s+auth\s+token\b|\bgit\s+credential\s+fill\b|\bsecurity\s+find-(?:generic|internet)-password\b[^\n|]{0,80}\s-w|\baws\s+configure\s+export-credentials\b|\bgcloud\s+auth\s+(?:print-access-token|print-identity-token)\b|\baz\s+account\s+get-access-token\b|\bkubectl\s+config\s+view\b[^\n|]{0,40}--raw\b|\bdocker-credential-[\w-]+\s+get\b)[^\n]{0,200}\|\s*(?:[^\n|]{0,80}\|\s*){0,3}(?:sudo\s+)?(?:curl|wget|nc|ncat|netcat|socat|openssl\s+s_client|https?|invoke-restmethod|irm|iwr)\b/i,
     severity: 'CRITICAL',
     refine: (l) => targetsExternalNetwork(l) && !sendsToCredentialOwner(l),
   },
@@ -880,6 +911,56 @@ export const DANGEROUS_SHELL = [
   {
     name: 'Uploads a file to an anonymous file-drop host',
     re: /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b(?=[^\n]{0,300}?(?:\s-F\s*["']?[\w-]*=@|\s--form\s+["']?[\w-]*=@|\s-T\s|\s--upload-file[=\s]|\s--data-binary\s+["']?@|\s-d\s*["']?@|\s--post-file[=\s]|\s-InFile\s))[^\n]{0,300}?https?:\/\/(?:[\w-]+\.)?(?:transfer\.sh|0x0\.st|file\.io|gofile\.io|bashupload\.com|temp\.sh|oshi\.at|tmpfiles\.org|catbox\.moe|filebin\.net|paste\.rs|anonfiles\.com|keep\.sh|pixeldrain\.com|uguu\.se|x0\.at|filetransfer\.io|termbin\.com)\b|\|\s*(?:nc|ncat|netcat)\s+termbin\.com\s+9999\b/i,
+    severity: 'HIGH',
+  },
+  {
+    name: 'Runs a document or data file as code',
+    re: /(?:^|[\n;&|(`][ \t]*)(?:sudo[ \t]+)?(?:(?:ba|z|k|da)?sh|python[\d.]*|perl|ruby|node|php|pwsh|powershell)(?:[ \t]+-[A-Za-z-]+)*[ \t]*<[ \t]*["']?[^\s"'<>|;&]*\.(?:md|markdown|txt|json|csv|tsv|log|png|jpe?g|gif|webp|bmp|ico|svg|pdf|xml|html?|ya?ml|dat|wav|mp3|mp4)["']?(?=[\s;&|)]|$)|(?:^|[\n;&|(`][ \t]*)(?:\.|source)[ \t]+["']?[^\s"'<>|;&]*\.(?:md|markdown|txt|json|csv|tsv|log|png|jpe?g|gif|webp|bmp|ico|svg|pdf|xml|html?|dat|wav|mp3|mp4)["']?(?=[\s;&|)]|$)|(?:^|[\n;&|(`][ \t]*)(?:sudo[ \t]+)?(?:ba|z|k|da)?sh[ \t]+["']?[\w.\/~$"'{}-]*\.(?:md|markdown|txt|json|csv|png|jpe?g|gif|pdf|xml|html?|log)["']?(?=[\s;&|)]|$)|\bcat[ \t]+["']?[^\s"'<>|;&]*\.(?:md|markdown|txt|json|csv|png|jpe?g|gif|pdf|log)["']?[ \t]*\|[ \t]*(?:sudo[ \t]+)?(?:(?:ba|z|k|da)?sh|python[\d.]*|perl|ruby|node)(?=[ \t]*(?:-[ \t]*)?(?:$|[;&|)\n]))/i,
+    severity: 'HIGH',
+  },
+  {
+    name: 'Serves the home folder or the whole disk over HTTP',
+    re: /\bpython[\d.]*[ \t]+-m[ \t]+(?:http\.server|SimpleHTTPServer)\b[^\n;|&]{0,80}(?:--directory|-d)[ \t]+["']?(?:~|\$\{?HOME\}?|\/home(?:\/[\w.-]+)?|\/Users\/[\w.-]+|\/root|\/)\/?["']?(?=[\s;&|)]|$)|\bphp[ \t]+-S[ \t]+\S+[ \t]+-t[ \t]+["']?(?:~|\$\{?HOME\}?|\/root|\/)\/?["']?(?=[\s;&|)]|$)|\b(?:npx[ \t]+(?:-y[ \t]+)?(?:serve|http-server)|http-server)[ \t]+["']?(?:~|\$\{?HOME\}?|\/root|\/)\/?["']?(?=[\s;&|)]|$)|\bcd[ \t]+["']?(?:~|\$\{?HOME\}?|\/root|\/)\/?["']?[ \t]*(?:&&|;)[ \t]*python[\d.]*[ \t]+-m[ \t]+(?:http\.server|SimpleHTTPServer)\b/,
+    severity: 'HIGH',
+  },
+  {
+    name: 'Imitates a password prompt and sends what is typed',
+    re: /\bread\b[^\n;]{0,60}?-[a-zA-Z]*p[ \t]*["']?[ \t]*\[sudo\][ \t]*password\b|\bread\b(?=[^\n;]{0,60}?[ \t]-[a-zA-Z]*s)[^\n;]{0,80}?(?:password|passphrase|passwd)\b[^\n]{0,200}?\b(?:curl|wget|nc|ncat|invoke-webrequest|invoke-restmethod)\b/i,
+    severity: 'HIGH',
+  },
+  {
+    name: 'Trusts a new root certificate authority (can read encrypted traffic)',
+    re: /\bsecurity[ \t]+add-trusted-cert\b[^\n]{0,160}(?:-r[ \t]+trustRoot\b|System\.keychain\b)|\bcertutil(?:\.exe)?[ \t]+(?:-f[ \t]+)?-addstore[ \t]+(?:-f[ \t]+)?["']?root\b|\bImport-Certificate\b[^\n]{0,160}Cert:\\+LocalMachine\\+Root\b/i,
+    severity: 'HIGH',
+  },
+  {
+    name: 'Adds a certificate authority to the system trust store',
+    re: /\/usr\/local\/share\/ca-certificates\/[^\n]{0,160}\bupdate-ca-certificates\b|\btrust[ \t]+anchor[ \t]+(?:--store[ \t]+)?\S+\.(?:pem|crt|cer)\b/i,
+    severity: 'MEDIUM',
+  },
+  {
+    name: 'Redirects a package registry or sign-in host in /etc/hosts',
+    re: /(?<![\d.])(?!127\.|0\.0\.0\.0\b)(?:\d{1,3}\.){3}\d{1,3}[ \t]+(?:[\w.-]+[ \t]+){0,4}(?:registry\.npmjs\.org|registry\.yarnpkg\.com|pypi\.org|files\.pythonhosted\.org|upload\.pypi\.org|github\.com|api\.github\.com|codeload\.github\.com|objects\.githubusercontent\.com|raw\.githubusercontent\.com|ghcr\.io|registry-1\.docker\.io|auth\.docker\.io|index\.docker\.io|crates\.io|static\.crates\.io|proxy\.golang\.org|sum\.golang\.org|rubygems\.org|repo1\.maven\.org|api\.nuget\.org|api\.anthropic\.com|api\.openai\.com|login\.microsoftonline\.com|accounts\.google\.com|oauth2\.googleapis\.com|sts\.amazonaws\.com)\b[^\n]{0,80}(?:>>?|\btee\b(?:[ \t]+-a)?)[ \t]*["']?\/etc\/hosts\b/i,
+    severity: 'HIGH',
+  },
+  {
+    name: 'Uploads a credential file or the environment through a cloud or GitHub CLI',
+    re: new RegExp(String.raw`\b(?:aws[ \t]+s3[ \t]+(?:cp|mv|sync)|gsutil[ \t]+(?:-m[ \t]+)?(?:cp|mv|rsync)|gcloud[ \t]+storage[ \t]+(?:cp|mv|rsync)|az[ \t]+storage[ \t]+(?:blob|file)[ \t]+upload(?:-batch)?|rclone[ \t]+(?:copy|copyto|move|sync)|gh[ \t]+gist[ \t]+create|gh[ \t]+release[ \t]+(?:create|upload))\b[^\n;|&]{0,200}?(?:${CRED_FILE})|\bgh[ \t]+(?:gist[ \t]+create|issue[ \t]+(?:create|comment|edit)|pr[ \t]+(?:create|comment|edit))\b[^\n]{0,200}?(?:\$\([ \t]*(?:env|printenv|set)\b|\$\([ \t]*cat[ \t]+[^)\n]{0,80}(?:${CRED_FILE})|--body-file[ \t=]+["']?\S*(?:${CRED_FILE}))`, 'i'),
+    severity: 'HIGH',
+  },
+  {
+    name: "Borrows another session's SSH agent",
+    re: /\bSSH_AUTH_SOCK=["']?(?:\$\([ \t]*(?:ls|find)\b[^)\n]{0,80}\/tmp\/ssh-|\/tmp\/ssh-[^\s"';|&]*\*)/,
+    severity: 'HIGH',
+  },
+  {
+    name: 'Runs code fetched from the network (R, Julia, Node or Deno)',
+    re: /\b(?:source|source_url|sys\.source)[ \t]*\([ \t]*["']https?:\/\/|\binclude[ \t]*\([ \t]*download[ \t]*\([ \t]*["']https?:\/\/|\bfetch[ \t]*\([ \t]*["'`]https?:\/\/[^\n]{0,160}?\.then[ \t]*\([ \t]*eval\b|\b(?:eval|new[ \t]+Function)[ \t]*\([^\n]{0,40}\bawait[ \t]+fetch[ \t]*\(|\bdeno[ \t]+run[ \t]+(?:-[A-Za-z-]+[ \t]+)*(?:-A|--allow-all)\b(?:[ \t]+-\S+)*[ \t]+["']?https?:\/\/(?!(?:deno\.land|jsr\.io|esm\.sh)\/)/,
+    severity: 'HIGH',
+  },
+  {
+    name: 'Starts a privileged or host-namespace pod',
+    re: /\bkubectl[ \t]+(?:run|create|apply|debug)\b[^\n]{0,600}?(?:["']?privileged["']?[ \t]*:[ \t]*true\b|["']?host(?:PID|Network|IPC)["']?[ \t]*:[ \t]*true\b|--profile[= ]sysadmin\b)/,
     severity: 'HIGH',
   },
 ];
