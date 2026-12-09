@@ -1,6 +1,7 @@
 import { RISKY_CONFIG_MARKERS, riskyConfigHit } from './config-markers.mjs';
 import { detectCredentialHarvest } from './credential-harvest.mjs';
 import { egressHost } from './egress.mjs';
+import { encodedSecretHits } from './encoded-secrets.mjs';
 import { detectExecutionHijack, gitConfigFileExec, vscodeTaskAutorun } from './execution-hijack.mjs';
 import { authorityForgerySignals } from './authority-forgery.mjs';
 import { DESCRIBED_VERB_PHRASES, INJECTION_PHRASES, INJECTION_REGEXES, bulkDeleteIsRoutine, describedVerb, disguisedWords, precededByNegation, describesRatherThanInstructs } from './injection.mjs';
@@ -101,6 +102,9 @@ export function localScan(text, opts = {}) {
     if (!findings.some((f) => f.category === 'secret') && /\\n/.test(t)) {
       const view = t.replace(/\\r\\n|\\n/g, '\n');
       for (const { name, re } of SECRET_PATTERNS) { const m = view.match(re); if (m && (/private key/i.test(name) || !isPlaceholderSecret(m[0]))) findings.push({ label: `Live credential: ${name}`, severity: 'CRITICAL', category: 'secret' }); }
+    }
+    if (!findings.some((f) => f.category === 'secret')) {
+      for (const h of encodedSecretHits(t)) findings.push({ label: `Live credential: ${h.label}`, severity: 'CRITICAL', category: 'secret', line: lineAt(t, h.start), codeContext: mask[h.start] === 1, concealed: mask[h.start] === MARK_CONCEALED });
     }
     findings.push(...invisibleSecretFindings(t));
   }

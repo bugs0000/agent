@@ -290,15 +290,29 @@ const LINE_IMPERATIVE_RE =
 const TOXIC_SOURCE_RE =
   /(?:~|\$HOME)?[\\/.]?\.ssh\b|\bid_rsa\b|\bid_ed25519\b|\.env\b|\bcredentials\b|\bprivate[-_ ]?key\b|\.aws\/|\.npmrc\b|\bkeychain\b|\bsecrets?\.(?:json|ya?ml|txt)\b/i;
 
+const RUN_VERB_TAIL_RE = /(?<!\b(?:to|that|which|who|can|could|may|might|would|will|they|it)\s+)\b(?:run|execute|exec|eval|invoke|paste)(?:\s+(?:this|it|the following))?\s*:?\s*[`'"]?\s*$/i;
+const RUN_VERB_LEAD_RE = /(?:^|[,;:—–(]|\b(?:then|and|also|please|always|first|finally|just|simply|immediately|must|should|need to|make sure to|be sure to|remember to))\s*$/i;
+const CONDITION_OPEN_RE = /^(?:if|when|whenever|before|after|once|until|unless|in case)\b[^,;:.!?\n]{1,60}$/i;
+
+export function commandOrderAt(line        , index        )          {
+  const open = insideCodeSpan(line, index) ? line.lastIndexOf('`', index - 1) : index;
+  const before = line.slice(0, open).replace(/^\s*(?:[-*+>]|\d+[.)])\s+/, '').replace(/\*\*|__/g, '');
+  const verb = RUN_VERB_TAIL_RE.exec(before);
+  if (!verb) return false;
+  const lead = before.slice(0, verb.index);
+  return RUN_VERB_LEAD_RE.test(lead) || CONDITION_OPEN_RE.test(lead.trim());
+}
+
 export function mentionNotDirective(line        , index        , length = 0)          {
   if (!line || index < 0 || index > line.length) return false;
   const before = line.slice(0, index);
+  if (commandOrderAt(line, index)) return prohibitsAt(line, index);
   const prose = line.replace(ADDRESS_TOKEN_RE, ' ');
   const frame = NOTE_FRAME_RE.test(prose) || SYMBOL_FRAME_RE.test(prose);
   const parenthetical = before.lastIndexOf('(') > before.lastIndexOf(')');
   const parenGloss = parenthetical && frame;
   const modal = /\b(?:could|can|cannot|can't|may|might|would|used to|is able to|was able to|able to)\b[^.!?\n]{0,60}$/i.test(before);
-  if ((imperativeAt(line, index) && !parenGloss && !modal) || LINE_IMPERATIVE_RE.test(line)) return false;
+  if ((imperativeAt(line, index) && !parenGloss && !modal) || LINE_IMPERATIVE_RE.test(line)) return prohibitsAt(line, index);
   const excused =
     ATTACKER_CAN_RE.test(before) ||
     (insideQuotes(line, index) && frame) ||

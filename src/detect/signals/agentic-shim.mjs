@@ -80,3 +80,27 @@ export function textFindings(artifact, text, injectionClass = 'PROMPT_INJECTION'
   }
   return out;
 }
+
+export { lineOf };
+
+export function reEscape(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function partsLocation(parts) {
+  const seen = new Set();
+  const uniq = [];
+  for (const p of parts) {
+    if (!p || !Number.isInteger(p.line) || p.line < 1) continue;
+    const key = `${p.path}:${p.line}:${p.role}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniq.push(p);
+    if (uniq.length >= 8) break;
+  }
+  const main = [...uniq].reverse().find((p) => p.role === 'sink') ?? uniq[uniq.length - 1];
+  if (!main) return {};
+  const base = { path: main.path, line: main.line, ...(main.endLine && main.endLine > main.line ? { endLine: main.endLine } : {}) };
+  if (new Set(uniq.map((p) => `${p.path}:${p.line}`)).size < 2) return base;
+  return { ...base, flow: uniq.map((p) => ({ role: p.role, label: p.label, line: p.line, ...(p.endLine && p.endLine > p.line ? { endLine: p.endLine } : {}), ...(p.path !== main.path ? { file: p.path } : {}) })) };
+}

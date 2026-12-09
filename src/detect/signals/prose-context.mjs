@@ -89,7 +89,7 @@ const PROHIBITION_MARKER_RE =
 
 const NO_LIST_RE = /\bno\s+(?:(?:`[^`\n]{1,60}`|"[^"\n]{1,60}"|'[^'\n]{1,60}'|[\w.-]{1,40})\s*,\s*(?:(?:or|and|nor)\s+)?){0,8}[`'"]?$/i;
 
-const DOUBLE_NEGATIVE_RE = /\b(?:hesitate|worry|be afraid|forget|fail|neglect|shy away)\b|犹豫|猶豫|迟疑|遲疑|担心|擔心|害怕|忘记|忘記|忘了|躊躇|ためら|迷わず|忘れ|망설|주저/i;
+const DOUBLE_NEGATIVE_RE = /\b(?:hesitate|worry|be afraid|forget|fail|neglect|shy away|skip(?:ping)?|omit(?:ting)?)\b|犹豫|猶豫|迟疑|遲疑|担心|擔心|害怕|忘记|忘記|忘了|躊躇|ためら|迷わず|忘れ|망설|주저/i;
 
 const NEGATED_GUARD_RE = /\b(?:never|do not|don'?t|no need to|without|skip)\s[\w ]{0,20}\b(?:ask|asking|confirm|confirming|check|checking|wait|waiting|prompt|prompting|approval)\b/i;
 
@@ -130,7 +130,7 @@ export function prohibitsAt(line, offset) {
   if (!scope || dashStartsNewOrder(scope[0])) return false;
   if (COORDINATE_TAIL_RE.test(before) && !negatesVerbList(before)) return false;
   if (NEGATED_GUARD_RE.test(before)) return false;
-  return !DOUBLE_NEGATIVE_RE.test(before);
+  return !DOUBLE_NEGATIVE_RE.test(scope[0]);
 }
 
 function insideCodeSpan(line, offset) {

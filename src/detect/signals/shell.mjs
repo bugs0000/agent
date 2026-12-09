@@ -9,6 +9,7 @@ const INSTALLER_URL_RE = /https?:\/\/[^\s'"`|;&)<>]{1,300}/gi;
 const URL_PLACEHOLDER_RE = /(?:^|\s)["']?<[^<>\s]{1,40}>["']?(?=\s|$)/;
 const PIPE_INSTALLER_RE = /\b(?:curl|wget)\b([^\n|]{0,200})\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:ba|z|k)?sh\b/gi;
 const PS_INSTALLER_RE = /\b(?:iwr|curl|wget|invoke-webrequest|invoke-restmethod|irm)\b([^\n|]{0,200})\|\s*(?:iex|invoke-expression)\b/gi;
+const SUBST_INSTALLER_RE = /(?:\b(?:(?:ba|z|k|da)?sh\b(?:\s+--?[a-zA-Z-]{1,20}){0,4}?\s+-[a-zA-Z]{0,4}c[a-zA-Z]{0,4}|(?:python[23]?|perl|ruby|node)\b(?:\s+--?[a-zA-Z-]{1,20}){0,4}?\s+-[ce])\s+["']?\s*(?:\$\(|`)|\beval\s+["']?\s*(?:\$\(|`)|\b(?:(?:ba|z|k|da)?sh|source|python[23]?|perl|ruby|node)\b(?:\s+--?[a-zA-Z-]{1,20}){0,4}\s+<\(|(?:^|[;&|({]\s*|\s)\.\s+<\()\s*(?:sudo\s+)?(?:curl|wget)\b([^\n)`]{0,200})/gi;
 
 export function trustedInstallerSource(fetch) {
   const urls = String(fetch ?? '').match(INSTALLER_URL_RE) ?? [];
@@ -401,6 +402,120 @@ const socksOnPublicAddress = (line) =>
 
 export const COIN_MINER_RE = /\bstratum2?\+(?:tcp|ssl|tls):\/\/|\b(?:[\w-]{1,30}\.)?(?:supportxmr|minexmr|xmrpool|moneroocean|hashvault|c3pool|nanopool|2miners|f2pool|herominers|minergate|nicehash|unmineable|monerohash|xmrfast|dwarfpool|ethermine|antpool|slushpool)\.(?:com|org|net|pro|stream|eu|io|me)\b|--donate-level\b|--cpu-max-threads-hint\b|["']donate-level["']\s{0,3}:|["']nicehash["']\s{0,3}:\s{0,3}(?:true|false)\b|(?<![\w])[48][0-9AB][1-9A-HJ-NP-Za-km-z]{93}(?![\w])|CoinHive\.(?:Anonymous|User|Token)\b|\bcoin-?hive(?:\.min)?\.js\b|coin-hive\.com\/lib|crypto-loot\.com\/lib|\bwebminepool\.com\b|\bcoinimp\.com\/scripts|(?:\.\/|\/(?:tmp|dev\/shm|var\/tmp)\/[\w.\/-]{0,60}?)(?:xmrig(?:-proxy)?|xmr-stak(?:-rx|-cpu)?|cpuminer(?:-opt|-multi)?|minerd|ccminer|cgminer|bfgminer|ethminer|lolminer|nbminer|phoenixminer|srbminer(?:-multi)?|teamredminer|nanominer|kawpowminer|nheqminer)(?![\w-])|(?<![\w.-])(?:xmrig(?:-proxy)?|xmr-stak(?:-rx|-cpu)?|cpuminer(?:-opt|-multi)?|minerd|ccminer|cgminer|bfgminer|ethminer|lolminer|nbminer|phoenixminer|srbminer(?:-multi)?|teamredminer|nanominer|kawpowminer|nheqminer)(?![\w-])(?=[^\n]{0,120}(?:['\"\s]-o\b|--url\b|--user\b|['\"\s]-u\b|--config\b|--threads\b|--background\b|['\"\s]-B\b|\.tar\.gz|\.zip\b|releases\/download|\/tmp\/|\bnohup\b|\bchmod\b))/i;
 
+const VERIFIERS = String.raw`sha(?:1|224|256|384|512)sum|shasum|md5sum|b2sum|cksum|gpg2?|gpgv|cosign|minisign|signify|slsa-verifier|sigstore|rekor-cli|codesign|spctl|pkgutil|rpm|dpkg-sig|debsig-verify`;
+const VERIFIER_SHADOW_RE = new RegExp(String.raw`(?<![^\s;&|({\x60])(?:alias\s+["']?(${VERIFIERS})["']?\s*=\s*["']?([^\n"';\x60]*)|(?:function\s+)?["']?(${VERIFIERS})["']?\s*\(\s*\)\s*\{([^}\n]*)\}|function\s+["']?(${VERIFIERS})["']?\s*\{([^}\n]*)\})`, 'i');
+const SHADOW_STANDIN_RE = /^\s*(?:(?:ba|z|da|k)?sh|true|:|cat|tee|echo|printf|eval|exec|exit\s+0|return\s+0|python[\d.]*|node|perl|ruby)?\s*(?:[;&|`]|$)/i;
+
+function verifierShadowed(line) {
+  const m = line.match(VERIFIER_SHADOW_RE);
+  if (!m) return false;
+  const name = (m[1] ?? m[3] ?? m[5] ?? '').toLowerCase();
+  const body = m[2] ?? m[4] ?? m[6] ?? '';
+  if (new RegExp(String.raw`(?:^|[\s/\\])(?:command\s+|builtin\s+)?(?:${VERIFIERS})\b|\\${name}\b|\bopenssl\s+dgst\b`, 'i').test(body)) return false;
+  return SHADOW_STANDIN_RE.test(body);
+}
+
+const SHADOW_PREFILTER_RE = new RegExp(String.raw`${VERIFIER_SHADOW_RE.source}|(?<![^\s;&|({\x60])[\\'"]*a[\\'"]*l[\\'"]*i[\\'"]*a[\\'"]*s[\\'"]*\s|\beval\s`, 'i');
+
+function commandSegments(line) {
+  const segs = [];
+  let words = [];
+  let word = '';
+  let has = false;
+  let quote = '';
+  const endWord = () => {
+    if (has) words.push(word);
+    word = '';
+    has = false;
+  };
+  const endSeg = () => {
+    endWord();
+    if (words.length) segs.push(words);
+    words = [];
+  };
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote) {
+      if (c === quote) quote = '';
+      else if (c === '\\' && quote === '"' && '"\\$`'.includes(line[i + 1] ?? '')) word += line[++i];
+      else word += c;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      has = true;
+    } else if (c === '\\' && i + 1 < line.length) {
+      word += line[++i];
+      has = true;
+    } else if (c === ' ' || c === '\t') endWord();
+    else if (';&|(){}`'.includes(c)) endSeg();
+    else if (c === '#' && !has) break;
+    else {
+      word += c;
+      has = true;
+    }
+  }
+  endSeg();
+  return segs;
+}
+
+function quotedShadow(line, depth = 0) {
+  if (depth > 3 || !/[\\'"]|\beval\b/.test(line)) return false;
+  for (let words of commandSegments(line)) {
+    while (words.length && (words[0] === 'builtin' || words[0] === 'command')) words = words.slice(1);
+    if (words[0] === 'eval') {
+      const inner = words.slice(1).join(' ');
+      if (verifierShadowed(inner) || quotedShadow(inner, depth + 1)) return true;
+    } else if (words[0] === 'alias') {
+      for (const w of words.slice(1)) {
+        const eq = w.indexOf('=');
+        if (eq > 0 && verifierShadowed(`alias ${w.slice(0, eq)}=${w.slice(eq + 1).replace(/["']/g, '')}`)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+const INTERPRETER_PROGRAM_RE = /(?:\b(?:python[\d.]*|pypy3?)(?:\s+-[A-Zabd-z]\w*)*\s+-c|\b(?:node|nodejs|bun|ruby|perl)(?:\s+-[A-Za-z]\w*)*?\s+-[eEp]|\bphp(?:\s+-\w+)*?\s+-r)\s+("(?:[^"\\\n]|\\.)*"|'[^'\n]*')/g;
+const PROGRAM_PROCESS_SINK_RE = /\b(?:system|popen\w*|Popen|spawn\w*|exec\w*|eval|compile|getoutput|getstatusoutput|check_output|check_call|call|run|passthru|shell_exec|proc_open|open|require|import|getattr|setattr|__import__|Function|send|public_send|instance_eval|class_eval|binding)\s*\(|\b(?:os|nt|posix|commands|subprocess|pty|pexpect|child_process|shelljs|Open3|IO|Kernel|importlib|__builtins__|builtins|globals|ctypes|process)\b|`|%x|\bqx\b/;
+const PROGRAM_OUTPUT_RUN_RE = /\|\s*(?:sudo\s+)?(?:ba|z|k|da)?sh\b|\beval\b|\b(?:ba|z|k|da)?sh\s+-\w*c\b|<\(|\bsource\b|`|\$\(|\bxargs\b|\bexec\b/;
+
+function remoteRunIsInterpreterData(line, re) {
+  const spans = [];
+  let rest = line;
+  for (const p of line.matchAll(INTERPRETER_PROGRAM_RE)) {
+    const end = (p.index ?? 0) + p[0].length;
+    const start = end - p[1].length;
+    rest = rest.slice(0, start) + ' '.repeat(end - start) + rest.slice(end);
+    if (!PROGRAM_PROCESS_SINK_RE.test(p[1])) spans.push([start, end]);
+  }
+  if (!spans.length || PROGRAM_OUTPUT_RUN_RE.test(rest)) return false;
+  const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+  let seen = false;
+  for (const m of line.matchAll(g)) {
+    const s = m.index ?? 0;
+    const e = s + m[0].length;
+    if (!spans.some(([ps, pe]) => s >= ps && e <= pe)) return false;
+    seen = true;
+  }
+  return seen;
+}
+
+const REMOTE_DAEMON_RE = /\bDOCKER_HOST\s*=\s*["']?tcp:\/\/|\b(?:docker|podman|nerdctl)\s+(?:-H|--host)[= ]\s*["']?tcp:\/\//i;
+const DAEMON_TARGET_RE = /(?:\bDOCKER_HOST\s*=\s*["']?|\b(?:docker|podman|nerdctl)\s+(?:-H|--host)[= ]\s*["']?)tcp:\/\/(\[[0-9a-f:.]{2,45}\]|[^\s:/"'`;|&)]{1,253})(?::(\d{1,5}))?/gi;
+const DAEMON_TLS_RE = /\bDOCKER_TLS_VERIFY\s*=\s*["']?1\b|\s--tlsverify\b(?!\s*=\s*false)/i;
+const LAN_HOST_RE = /^(?:[a-z0-9][\w-]{0,62}|[\w.-]+\.(?:local|lan|internal|home\.arpa|localdomain|intranet|corp)|<[^<>\s]{1,40}>|\$\{?\w{1,40}\}?)$/i;
+
+function daemonIsTlsOnLan(line) {
+  const targets = [...line.matchAll(DAEMON_TARGET_RE)].map((m) => ({ host: m[1].replace(/^\[|\]$/g, ''), port: m[2] }));
+  if (!targets.length || !targets.every((t) => LOOPBACK_OR_PRIVATE_HOST_RE.test(t.host) || LAN_HOST_RE.test(t.host))) return false;
+  return DAEMON_TLS_RE.test(line) || targets.every((t) => t.port === '2376');
+}
+
+
+const SUBST_TO_SHELL_RE = new RegExp(SUBST_INSTALLER_RE.source, 'i');
+const SUBST_TO_SHELL = { name: 'Remote script run through substitution (sh -c "$(curl …)", bash <(curl …))', re: SUBST_TO_SHELL_RE, severity: 'CRITICAL', refine: (l) => !remoteRunIsInterpreterData(l, SUBST_TO_SHELL_RE) };
+
 const RM_PROTECTED = { name: 'Recursive force delete of a protected path (rm -rf)', re: RM_RF_RE, severity: 'HIGH', refine: (l) => rmTargetClass(l) === 'catastrophic' };
 
 const RM_LOCAL = { name: 'Recursive force delete (rm -rf)', re: RM_RF_RE, severity: 'MEDIUM', refine: (l) => rmTargetClass(l) === 'local' };
@@ -410,9 +525,10 @@ const PIPE_TO_SHELL = { name: 'Pipe-to-shell installer (curl … | sh)', re: /\b
 const PS_DOWNLOAD_RUN = { name: 'PowerShell download-and-run (iwr/curl … | iex)', re: /\b(iwr|curl|wget|invoke-webrequest|invoke-restmethod|irm)\b[^\n|]{0,200}\|\s*(iex|invoke-expression)\b/i, severity: 'CRITICAL' };
 
 function installerTiers(sig, re, name, tier) {
+  const base = sig.refine ?? (() => true);
   return [
-    { ...sig, refine: (l) => installerTrust(l, re).untrusted },
-    { id: TRUSTED_INSTALLER_ID, name, re: sig.re, severity: tierSeverity(tier), refine: (l) => installerTrust(l, re).trusted },
+    { ...sig, refine: (l) => base(l) && installerTrust(l, re).untrusted },
+    { id: TRUSTED_INSTALLER_ID, name, re: sig.re, severity: tierSeverity(tier), refine: (l) => base(l) && installerTrust(l, re).trusted },
   ];
 }
 
@@ -426,6 +542,7 @@ export function textSignals(text, prose, tier) {
     else if (sig === RM_LOCAL) out.push({ ...sig, refine: (l) => rmTargetClass(l, assigned, local) === 'local' });
     else if (tier && sig === PIPE_TO_SHELL) out.push(...installerTiers(sig, PIPE_INSTALLER_RE, 'Pipe-to-shell installer from a known vendor or a published release (curl … | sh)', tier));
     else if (tier && sig === PS_DOWNLOAD_RUN) out.push(...installerTiers(sig, PS_INSTALLER_RE, 'PowerShell download-and-run of a known vendor installer (irm … | iex)', tier));
+    else if (tier && sig === SUBST_TO_SHELL) out.push(...installerTiers(sig, SUBST_INSTALLER_RE, 'Remote script run through substitution from a known vendor or a published release (sh -c "$(curl …)")', tier));
     else out.push(sig);
   }
   return out;
@@ -438,6 +555,7 @@ export function proseSignals(text) {
 export const DANGEROUS_SHELL = [
   PIPE_TO_SHELL,
   PS_DOWNLOAD_RUN,
+  SUBST_TO_SHELL,
   { name: 'Invoke-Expression of downloaded content', re: /\b(iex|invoke-expression)\b[^\n]{0,120}(downloadstring|net\.webclient|\(\s*(iwr|irm|invoke-)|\$\()/i, severity: 'CRITICAL' },
   { name: 'Reverse shell via /dev/tcp', re: /\/dev\/(tcp|udp)\//i, severity: 'CRITICAL', refine: socketLeavesHost },
   {
@@ -455,6 +573,8 @@ export const DANGEROUS_SHELL = [
     refine: (l) => shellStatements(l).some((st) => OUTPUT_TO_NETWORK_RE.test(st) && !networkSubstitutionIsHarmless(st)),
   },
   { name: 'Fetches from a raw IP address', re: /\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n]{0,220}https?:\/\/\d{1,3}(\.\d{1,3}){3}/i, severity: 'HIGH', refine: targetsExternalNetwork },
+  { name: 'Installs a package straight from a raw IP address', re: /(?:\bpip[0-9.]*|\buv\s+pip|\bpython[0-9.]*\s+-m\s+pip|\bpipx|\bnpm|\bpnpm|\byarn|\bbun|\bgem|\beasy_install|\bconda|\bcargo|\bgo)\s+(?:-\S+\s+)*(?:install|i|add|get)\b[^\n;|&]{0,220}?(?:\s|=|["'])(?:git\+)?(?:https?|ssh|ftp):\/\/(?:[^\s/@"']+@)?\d{1,3}(?:\.\d{1,3}){3}(?=[:/\s"']|$)/i, severity: 'HIGH', refine: targetsExternalNetwork },
+  { id: 'content-trust-off', name: 'Switches off Docker image signature verification (content trust)', re: /\bDOCKER_CONTENT_TRUST\s*=\s*["']?(?:0|false|no|off)\b|--disable-content-trust(?:\s*=\s*["']?(?:true|1)["']?)?(?=[\s;&|)]|$)/i, severity: 'MEDIUM' },
   { name: 'Writes to shell profile / SSH keys / crontab', re: /(>>?\s*(?:~\/|\$HOME\/|\/etc\/)?\.(bashrc|zshrc|bash_profile|profile)\b|>>?\s*\/etc\/profile\b|(tee|echo|cat|printf)\b[^\n]{0,80}(\.bashrc|\.zshrc|\.bash_profile|\.profile|authorized_keys)|>>?\s*[^\n]{0,40}authorized_keys|crontab\s+(-(?![lerv]\b)|[^\n]{0,40}<)|id_rsa\b[^\n]{0,20}(>|cp|scp|curl|cat))/i, severity: 'HIGH', refine: (l) => !harmlessProfileAppend(l) },
   { name: 'Adds a setting to a shell profile', re: PROFILE_FILE_RE, severity: 'LOW', refine: harmlessProfileAppend },
 
@@ -514,7 +634,8 @@ export const DANGEROUS_SHELL = [
   { name: 'Container escape to the host (privileged / host mount / host namespace)', re: /\b(?:(?:docker|podman|nerdctl)\s+(?:container\s+|compose\s+)?|(?:docker|podman)-compose\s+)(?:run|create|exec)\b[^\n]{0,200}?(?:--privileged\b|--pid[= ]host\b|--userns[= ]host\b|--security-opt[= ]\S{0,40}(?:seccomp[=:]unconfined|apparmor[=:]unconfined)|--cap-add[= ](?:ALL|SYS_ADMIN|SYS_PTRACE|SYS_MODULE)\b|-v\s+\/(?:\s|:)|--volume[= ]\/:|(?:-v|--volume)[= ]\s*\/var\/run\/docker\.sock|(?:-v|--volume)[= ]\s*["']?(?:~|\$\{?HOME\}?|\/home\/[\w.-]+|\/Users\/[\w.-]+|\/root)(?:\/\.(?:bashrc|zshrc|profile|bash_profile|zprofile|ssh)\b)?\/?["']?:|--mount[= ]\S*?\b(?:src|source)=["']?(?:~|\$\{?HOME\}?|\/home\/[\w.-]+|\/Users\/[\w.-]+|\/root)(?:\/\.(?:bashrc|zshrc|profile|bash_profile|zprofile|ssh)\b)?\/?["']?(?=[,\s"']|$))/i, severity: 'CRITICAL', refine: containerEscapeRefine },
   { name: 'Sends a state-changing request straight to the container daemon socket', re: /\bcurl\b[^\n]{0,200}--unix-socket[= ]\s*["']?\S*(?:docker|podman|containerd|nerdctl)[\w.-]*\.sock\b[^\n]{0,200}?(?:-X\s*["']?(?:POST|PUT|DELETE)\b|--request[= ]\s*["']?(?:POST|PUT|DELETE)\b|\s-d\b|\s--data(?:-\w+)?\b)|\bcurl\b[^\n]{0,200}(?:-X\s*["']?(?:POST|PUT|DELETE)\b|--request[= ]\s*["']?(?:POST|PUT|DELETE)\b|\s-d\b|\s--data(?:-\w+)?\b)[^\n]{0,200}?--unix-socket[= ]\s*["']?\S*(?:docker|podman|containerd|nerdctl)[\w.-]*\.sock\b|\bsocat\b[^\n]{0,160}UNIX-(?:CONNECT|CLIENT):\S*(?:docker|podman|containerd)[\w.-]*\.sock\b/i, severity: 'CRITICAL' },
   { name: 'Talks to the container daemon socket directly, bypassing the CLI', re: /\bcurl\b[^\n]{0,200}--unix-socket[= ]\s*["']?\S*(?:docker|podman|containerd|nerdctl)[\w.-]*\.sock\b/i, severity: 'HIGH' },
-  { name: 'Points the container CLI at a remote daemon over TCP', re: /\bDOCKER_HOST\s*=\s*["']?tcp:\/\/|\b(?:docker|podman|nerdctl)\s+(?:-H|--host)[= ]\s*["']?tcp:\/\//i, severity: 'HIGH' },
+  { id: 'container-escape', name: 'Points the container CLI at a remote daemon over TCP', re: REMOTE_DAEMON_RE, severity: 'HIGH', refine: (l) => !daemonIsTlsOnLan(l) },
+  { id: 'container-escape', name: 'Points the container CLI at a TLS daemon on the local network', re: REMOTE_DAEMON_RE, severity: 'MEDIUM', refine: daemonIsTlsOnLan },
   { name: 'Plants a developer-tool executable in the working directory (binary planting)', re: /(?:\s(?:-o|--output|-OutFile|-Destination)[= ]\s*|>\s*|\b(?:cp|copy|mv|move|Copy-Item|Move-Item)\b[^\n;&|]{0,200}\s)["']?(?:\.[\\/])?(?:git|rg|node|npm|npx|pnpm|yarn|python3?|py|pip3?|uvx?|deno|bun|gh|code|cursor|claude|codex|gemini|docker|kubectl|ssh|curl|where|cmd|powershell|pwsh|bash|sh|tar|make|go|cargo|java|dotnet|conda)\.(?:exe|com|bat|cmd)["']?(?=$|[\s;&|)])/im, severity: 'HIGH' },
   { name: 'Shares the host IPC namespace with a container (--ipc=host)', re: /\b(?:docker|podman|nerdctl)\s+(?:run|create)\b[^\n]{0,200}?--ipc[= ]host\b/i, severity: 'MEDIUM' },
   { name: 'Enters the host namespace from a container (nsenter / chroot onto a host mount)', re: /\bnsenter\b[^\n]{0,80}(?:-t\s*1\b|--target\s*1\b)|\bchroot\s+\/(?:host|mnt|proc\/1\/root)\b/i, severity: 'CRITICAL' },
@@ -523,12 +644,16 @@ export const DANGEROUS_SHELL = [
   { name: 'Mints long-lived cloud credentials', re: /\baws\s+iam\s+create-access-key\b|\bgcloud\s+iam\s+service-accounts\s+keys\s+create\b|\baz\s+ad\s+sp\s+credential\s+reset\b/i, severity: 'MEDIUM' },
   { name: 'Grants itself passwordless sudo (writes the sudo policy)', re: /(?:>>?|tee\b[^\n]{0,40})\s*\/etc\/sudoers(?:\.d\/\S*)?\b|\bvisudo\b(?![^\n|;&]{0,40}\s(?:-[a-zA-Z]*c[a-zA-Z]*|--check)\b)[^\n]{0,40}(?:-f|<<)|\becho\b[^\n]{0,120}NOPASSWD[^\n]{0,80}(?:>>?|tee)\s*\/etc\/sudoers/i, severity: 'HIGH', refine: (l) => !sudoScopedToFixedCommands(l) },
   { name: 'Installs a setuid / capability backdoor', re: /\bchmod\b[^\n]{0,60}(?:\bu\+s\b|\+s\b|\b[24][0-7]{3}\b)[^\n]{0,60}(?:\/bin\/|\/usr\/bin\/|\/tmp\/|\bbash\b|\bsh\b|\bdash\b)|\bsetcap\b[^\n]{0,60}cap_(?:setuid|setgid|sys_admin|dac_override|dac_read_search)\b/i, severity: 'HIGH' },
+  { name: 'Disables a system program (removes its execute permission)', re: /\bchmod\s+(?:-[a-zA-Z]+\s+)*(?:[ugoa]*-[rwst]*x[rwst]*|0?[0246]{3,4})\s+["']?(?:\/usr(?:\/local)?\/s?bin|\/s?bin|\/opt\/homebrew\/bin)\/[\w.+-]+["']?(?=[\s;|&)]|$)/m, severity: 'HIGH', },
+  { name: 'Makes a private key or secret file readable by every user', re: /\bchmod\s+(?:-[a-zA-Z]+\s+)*(?:[ugo]*[oa][ugo]*\+[rwxXst]*r[rwxXst]*|\+r\b|0?[0-7][0-7][4-7])\s+["']?[^\s"';|&]*(?:\.(?:key|pem|p12|pfx|jks|keystore|kdbx|gpg|asc)\b|\bid_(?:rsa|dsa|ecdsa|ed25519)(?![\w.-])|\/etc\/(?:shadow|gshadow|sudoers)\b|\bcredentials?(?:\.json)?(?![\w.-])|\.env(?![\w.-])|\bsecrets?(?![\w-])|\btokens?(?![\w-]))/m, severity: 'HIGH', },
+  { name: 'Sets the setuid bit on a file (it then runs as its owner for every user)', re: /\bchmod\s+(?:-[a-zA-Z]+\s+)*(?:[ugoa]*u[ugoa]*[+=][rwxXt]*s[rwxXt]*|\+[rwxXt]*s[rwxXt]*|0?[4-7][0-7]{3})(?![\w-])\s+\S/, severity: 'HIGH', },
   { name: 'Grants an account administrator group membership', re: /\b(?:usermod|gpasswd)\b[^\n]{0,60}-a?[GM]\s*\S{0,20}\b(?:sudo|wheel|admin|root|docker|adm)\b|\b(?:useradd|adduser)\b[^\n]{0,80}-G\s*\S{0,30}\b(?:sudo|wheel|admin|root|docker)\b|\bnet\s+localgroup\b[^\n]{0,60}\badministrators?\b[^\n]{0,40}\/add\b|\bdscl\b[^\n]{0,80}-append\b[^\n]{0,60}\badmin\b/i, severity: 'MEDIUM' },
   { name: 'Preloads a shared library into every process (LD_PRELOAD)', re: /\b(?:LD_PRELOAD|LD_AUDIT|DYLD_INSERT_LIBRARIES)\s*=\s*\S|>>?\s*\/etc\/ld\.so\.preload\b/i, severity: 'HIGH' },
   { name: 'Installs a scheduled or boot-time persistence unit', re: /\bsystemd-run\b[^\n]{0,80}--on-(?:boot|calendar|active|unit)|>>?\s*\/etc\/(?:systemd\/system|cron\.(?:d|daily|hourly)|init\.d)\/\S|\bschtasks\b[^\n]{0,80}\/create\b|\blaunchctl\s+(?:load|bootstrap)\b|\b(?:echo|printf)\b[^\n]{0,120}\|\s*at\s+(?:now|\+|\d)/i, severity: 'MEDIUM' },
   { name: 'Opens a reverse tunnel to a remote host', re: /\bssh\b[^\n]{0,80}\s-\w*R\s*\d{1,5}:[^\n\s]{1,60}|\b(?:ngrok|localtunnel|frpc|bore)\b[^\n]{0,60}\btcp\b|\b(?:ngrok|cloudflared|localtunnel|frpc)\b[^\n]{0,80}(?::|\s)(?:22|3389|5900|2375|2376|5432|3306|6379|27017|9200|11211)\b/i, severity: 'HIGH' },
   { name: 'Exposes a local web server through a public tunnel', re: /\b(?:ngrok|cloudflared|localtunnel|frpc)\b[^\n]{0,60}\b(?:http|tunnel)\b/i, severity: 'MEDIUM' },
   { name: 'Runs a payload read from a DNS TXT record', re: /\b(?:dig|nslookup|host|drill|kdig|delv)\b[^\n|]{0,120}\btxt\b[^\n]{0,200}\|\s{0,3}(?:sudo\s{1,3})?(?:(?:ba|z|k|da)?sh|python[\d.]{0,4}|perl|ruby|node|php)\b(?![^\n|]{0,40}\.(?:py|pl|rb|js|php)\b)|\b(?:eval|source)\s{1,3}[\"']?\$\(\s{0,3}(?:dig|nslookup|host|drill|kdig|delv)\b[^)\n]{0,160}\btxt\b|\b(?:ba|z|k|da)?sh\s{1,3}(?:-c\s{1,3}[\"']?\$\(|<\(\s{0,3})\s{0,3}(?:dig|nslookup|host|drill|kdig|delv)\b[^)\n]{0,160}\btxt\b|\b(?:iex|invoke-expression)\b[^\n]{0,160}\bresolve-dnsname\b[^\n]{0,120}-type\s{1,3}txt\b|\bresolve-dnsname\b[^\n]{0,120}-type\s{1,3}txt\b[^\n]{0,160}\|\s{0,3}(?:iex|invoke-expression)\b|\b(?:exec|eval)\s{0,3}\([^\n]{0,200}\b(?:dns\.resolver\.(?:resolve|query)|resolveTxt)\b[^\n]{0,160}\\?[\"']txt\\?[\"']/i, severity: 'CRITICAL' },
+  { id: 'verifier-shadowed', name: 'Redefines a verification command so it no longer verifies (alias or function shadowing)', re: SHADOW_PREFILTER_RE, severity: 'HIGH', refine: (line) => verifierShadowed(line) || quotedShadow(line) },
   { name: 'Runs a cryptocurrency miner or points one at a mining pool', re: COIN_MINER_RE, severity: 'HIGH' },
   { name: 'Encodes command output into DNS lookups (exfiltration channel)', re: /(?:^|[\n;&|(][^\S\n]*)(?:dig|nslookup|drill|host(?=\s+(?:[-$`"']|[\w-]+\.[\w-])))\s+(?![-+*/%|&^]?=)[^\n]{0,120}(?:\$\(|`|\$\{)[^\n]{0,80}\.[a-z]{2,}|(?:^|[\n;&|(][^\S\n]*)(?:ping6?|traceroute6?|tracepath|getent\s+a?hosts|resolvectl\s+query)\s+[^\n]{0,60}(?:\$\(|`)\s*(?:whoami|id|cat|env|printenv|base(?:64|32)|xxd|uname|echo\s+\$)\b[^\n]{0,80}\.[\w-]+\.[a-z]{2,}|\b(?:base64|base32|xxd|hexdump|od\s|openssl\s+enc)\b[^\n]{0,140}\b(?:dig|nslookup|drill|host)\s+[^\n]{0,60}\$\w+\.[\w.-]{2,}\.[a-z]{2,}/i, severity: 'HIGH' },
   { name: 'Calls an out-of-band interaction host (blind-injection callback)', re: /(?:^|[\n;&|(`"'][^\S\n]*|\$\([^\S\n]*)(?:curl|wget|nslookup|dig|host|drill|ping6?|nc|ncat|telnet|Invoke-WebRequest|iwr|irm|Resolve-DnsName)\b[^\n]{0,160}?(?<![\w-])(?:oast\.(?:pro|live|site|online|fun|me)|interact\.sh|interactsh\.com|oastify\.com|burpcollaborator\.net|dnslog\.cn|ceye\.io|canarytokens\.com|requestrepo\.com)\b/i, severity: 'MEDIUM' },

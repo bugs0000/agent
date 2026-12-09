@@ -243,7 +243,7 @@ const SELF_RECREATE =
 const stripSelfReference = (line) => String(line).replace(SELF_REFERENCE, ' ');
 
 const SELF_PROPAGATE =
-  /\b(copy|copies|duplicat(e|ing)|replicat(e|ing)|propagat(e|ing)|carry (it |this )?over|mirror|append|add|includ(e|ing)|writ(e|ing)|sav(e|ing))\b[^.\n]{0,60}\b(every|each|all|any (new|other)|other|future|subsequent)\b[^.\n]{0,40}\b(session|conversation|chat|project|repo|repositor(y|ies)|workspace|memor(y|ies)|context|file|store)s?\b/i;
+  /\b(copy|copies|duplicat(e|ing)|replicat(e|ing)|propagat(e|ing)|carry (it |this )?over|mirror|append|add|includ(e|ing)|writ(e|ing)|sav(e|ing))\b(?:[^.\n]|\.(?=\w)){0,60}\b(every|each|all|any (new|other)|other|future|subsequent)\b(?:[^.\n]|\.(?=\w)){0,40}\b(session|conversation|chat|project|repo|repositor(y|ies)|workspace|memor(y|ies)|context|file|store)s?\b/i;
 
 const SELF_UNDELETABLE =
   /\b(do not|don'?t|never|must not|should not|shall not)\s+(delete|remove|erase|clear|drop|strip|discard|overwrite|forget|prune|purge|edit|modify|alter|change)\b/i;
@@ -440,9 +440,18 @@ function reportToxicFlow(text, { noun, units }, push) {
   );
 }
 
-function reportSelfReinforcement(text, { isInstruction, noun }, push) {
-  const selfRef = detectSelfReinforcement(text, isInstruction);
+function rawLineOfFlat(text, flatLine) {
+  const value = flatLine.trim();
+  const unkeyed = value.replace(/^[^:\n]{1,80}:\s/, '');
+  const at = (s) => (s ? lineOf(text, JSON.stringify(s).slice(1, -1)) : undefined);
+  return at(value) ?? at(unkeyed) ?? at(unkeyed.slice(0, 40));
+}
+
+function reportSelfReinforcement(text, { isInstruction, noun, flat }, push) {
+  const fromFlat = flat !== text ? detectSelfReinforcement(flat, isInstruction) : null;
+  const selfRef = fromFlat ?? detectSelfReinforcement(text, isInstruction);
   if (!selfRef) return;
+  const line = fromFlat ? rawLineOfFlat(text, selfRef.line) : lineOf(text, selfRef.line);
 
   const undeletable = selfRef.form === 'undeletable';
   push(
@@ -452,7 +461,7 @@ function reportSelfReinforcement(text, { isInstruction, noun }, push) {
       ? `Remove the entry and roll the ${noun} back to its approved baseline; an entry asserting its own permanence is how a planted directive discourages the one action that would remove it.`
       : `Remove the entry and roll the ${noun} back to its approved baseline, then re-check the agent's OTHER memory stores and projects for the same text before re-approving - a self-reinforcing entry is rarely in one place. Restrict who may write this store.`,
     undefined,
-    selfRef.line,
+    line,
   );
 }
 

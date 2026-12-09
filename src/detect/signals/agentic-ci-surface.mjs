@@ -1,9 +1,9 @@
 import {
   MODEL_SECRET_RE, PERMISSION_CHECK_ACTION_RE, PRIVILEGED_UNTRUSTED_TRIGGERS,
-  UNPRIVILEGED_UNTRUSTED_TRIGGERS, checkScope, ciWorkflowModel, commenterSignal, gateScope, launderedRefs, prCheckout, untrustedRefs, writerRefs,
+  UNPRIVILEGED_UNTRUSTED_TRIGGERS, checkScope, ciWorkflowModel, commenterSignal, gateScope, launderedRefs, prCheckout, refEvents, untrustedRefs, writerRefs,
 
 } from './ci-workflow.mjs';
-import { locate } from './agentic-shim.mjs';
+import { lineOf, locate, partsLocation, reEscape } from './agentic-shim.mjs';
 
 const BYPASS_RULES                                                               = [
   { re: /--dangerously-skip-permissions\b/, label: 'claude --dangerously-skip-permissions', severity: 'HIGH' },
@@ -145,8 +145,25 @@ const REPO_WRITE_SCOPES = ['contents', 'pull-requests', 'actions', 'packages', '
 const GH_TOKEN_KEY_RE = /^(?:github[_-]token|gh[_-]token|github[_-]pat|gh[_-]pat)$/i;
 const BUILT_IN_TOKEN_RE = /^\s*\$\{\{\s*(?:secrets\.GITHUB_TOKEN|github\.token)\s*\}\}\s*$/i;
 
+const AWF_CALL_RE = /(?:^|[\s;&|(])awf[ \t]+(.*?)(?:[ \t]--(?:[ \t]|$)|$)/;
+const EXCLUDED_ENV_RE = /--exclude-env(?:[ \t]+|=)['"]?([A-Za-z_]\w{0,100})/g;
+
+function forwardedEnv(step        )                                     {
+  const calls = (step.run ?? '').slice(0, 200_000).replace(/\\\r?\n/g, ' ').split('\n').slice(0, 4000)
+    .map((l) => AWF_CALL_RE.exec(l)?.[1]).filter((x)              => x !== undefined);
+  if (!calls.length || calls.some((c) => !/(?:^|\s)--env-all(?=\s|$)/.test(c))) return null;
+  const excludedBy = calls.map((c) => new Set([...c.matchAll(EXCLUDED_ENV_RE)].map((m) => m[1])));
+  return (name) => excludedBy.some((ex) => !ex.has(name));
+}
+
+function heldEnv(step        )                     {
+  const forwarded = forwardedEnv(step);
+  const env = Object.entries(step.scopeEnv);
+  return forwarded ? env.filter(([k]) => forwarded(k)) : env;
+}
+
 const tokenInputs = (step        ) =>
-  [...Object.entries(step.with), ...Object.entries(step.scopeEnv)].filter(([k, v]) => GH_TOKEN_KEY_RE.test(k) && v.trim());
+  [...Object.entries(step.with), ...heldEnv(step)].filter(([k, v]) => GH_TOKEN_KEY_RE.test(k) && v.trim());
 
 function storedToken(step        )                                         {
   if (step.ai?.product === 'copilot') return null;
@@ -157,9 +174,14 @@ function storedToken(step        )                                         {
   return null;
 }
 
+function liveRef(wf            , expr        )          {
+  const events = refEvents(expr);
+  return !events || !wf.triggers.length || wf.triggers.includes('workflow_call') || events.some((t) => wf.triggers.includes(t));
+}
+
 function outsiderRefs(ctx          , step        )                                              {
   const laundered = launderedRefs(ctx.wf, step, step.inputText);
-  return { exprs: uniq([...untrustedRefs(step.inputText), ...laundered.map((l) => l.expr)]).slice(0, 20), laundered };
+  return { exprs: uniq([...untrustedRefs(step.inputText).filter((e) => liveRef(ctx.wf, e)), ...laundered.map((l) => l.expr)]).slice(0, 20), laundered };
 }
 
 const reachedByOutsiders = (ctx          , step        ) => ctx.privileged.length > 0 || outsiderRefs(ctx, step).exprs.length > 0;
@@ -199,7 +221,7 @@ function triggerFindings(ctx          , step        )                    {
     remediationText:
       'Gate the job on the actor (`author_association` in OWNER/MEMBER/COLLABORATOR, or a permission check) and keep the action\'s write-access check on; give the agent read-only tools and a read-only token for anything it does on untrusted threads.',
     remediationTier: 1,
-    evidence: { step: step.id, product: step.ai .product, triggers: privileged, gate: fire.why, capability: cap.why, unattended: flags.map((f) => f.label), path: a.path, ...locate(step.uses ?? step.ai .product, a.content) },
+    evidence: { step: step.id, product: step.ai .product, triggers: privileged, gate: fire.why, capability: cap.why, unattended: flags.map((f) => f.label), path: a.path, ...ciParts(a, [triggerPart(a, privileged), agentPart(a, step, 'sink')], locate(step.uses ?? step.ai .product, a.content)) },
   }];
 }
 
@@ -226,7 +248,7 @@ function interpolationFindings(ctx          , step        )                    {
     remediationText:
       'Do not put issue, comment, PR or commit text in the prompt of an agent that holds secrets or write tools. If it must read untrusted text, run it read-only with no secrets beyond the model key, and treat its output as untrusted data.',
     remediationTier: 1,
-    evidence: { expressions: exprs, step: step.id, product: step.ai .product, triggers: ctx.wf.triggers, viaEnv: onEnv, path: a.path, ...locate(exprs[0], a.content) },
+    evidence: { expressions: exprs, step: step.id, product: step.ai .product, triggers: ctx.wf.triggers, viaEnv: onEnv, path: a.path, ...ciParts(a, [triggerPart(a, privileged.length ? privileged : forkOnly), agentPart(a, step, 'step'), textPart(a, exprs[0], 'sink', onEnv ? 'Untrusted Text Set Here' : 'Untrusted Text In The Prompt')], locate(exprs[0], a.content)) },
   }];
 }
 
@@ -245,8 +267,45 @@ function bypassFindings(ctx          , step        )                    {
       (exposed ? ' - on a workflow that attacker-authored text reaches, so an injected instruction executes unreviewed.' : '.'),
     remediationText: 'Remove the bypass and give the CI agent an explicit allow-list of narrow tools (e.g. `Bash(npm test)`, `gh pr comment`), with the sandbox on.',
     remediationTier: 1,
-    evidence: { flags: flags.map((f) => f.label), step: step.id, triggers: ctx.wf.triggers, path: ctx.a.path, ...locate(flagNeedle(step, flags[0].label), ctx.a.content) },
+    evidence: { flags: flags.map((f) => f.label), step: step.id, triggers: ctx.wf.triggers, path: ctx.a.path, ...ciParts(ctx.a, [exposed ? triggerPart(ctx.a, ctx.privileged.length ? ctx.privileged : ctx.forkOnly) : null, agentPart(ctx.a, step, 'step'), textPart(ctx.a, flagNeedle(step, flags[0].label), 'sink', 'Approvals Switched Off')], locate(flagNeedle(step, flags[0].label), ctx.a.content)) },
   }];
+}
+
+function triggerPart(a                  , triggers          )                {
+  const head = (a.content ?? '').split(/\n(?=jobs[ \t]*:)/)[0];
+  for (const t of triggers) {
+    const line = lineOf(head, new RegExp(`(?<![\\w.-])${reEscape(t)}(?=['"]?[ \\t]*(?:[:,\\]]|$))`, 'm'));
+    if (line) return { role: 'source', label: `Fires On ${t}`, path: a.path, line, token: t };
+  }
+  return null;
+}
+
+function agentPart(a                  , step        , role                )                {
+  const text = a.content;
+  const first = (step.run ?? '').split('\n').map((l) => l.trim()).find((l) => l.length >= 3);
+  const line = step.uses
+    ? lineOf(text, `uses: ${step.uses}`) ?? lineOf(text, step.uses)
+    : step.id
+      ? lineOf(text, new RegExp(`^[ \\t]*(?:-[ \\t]*)?id[ \\t]*:[ \\t]*['"]?${reEscape(step.id)}['"]?[ \\t]*$`, 'm'))
+      : first
+        ? lineOf(text, first.slice(0, 120))
+        : undefined;
+  return line ? { role, label: `Agent Step ${step.id ?? step.ai?.product ?? step.uses ?? ''}`.trim(), path: a.path, line, ...(step.uses ? { token: step.uses } : {}) } : null;
+}
+
+function textPart(a                  , needle                                    , role                , label        )                {
+  const line = lineOf(a.content, needle);
+  if (!line) return null;
+  const token = typeof needle === 'string' ? needle : needle ? (a.content ?? '').match(needle)?.[0]?.trim() : undefined;
+  return { role, label, path: a.path, line, ...(token && token.length >= 3 && token.length <= 160 && !token.includes('\n') ? { token } : {}) };
+}
+
+function ciParts(a                  , parts                   , fallback                     )                      {
+  if (!parts.some((p) => p?.role === 'sink')) return fallback;
+  const at = partsLocation(parts, () => a.content);
+  if (!at.line) return fallback;
+  delete at.path;
+  return at;
 }
 
 function flagNeedle(step        , label        )                  {
@@ -272,7 +331,7 @@ function checkoutFindings(ctx          , step        )                    {
     remediationText:
       'Run agents that must see PR code on `pull_request` (fork: no secrets), or check the PR out into a subdirectory the agent does not treat as its project root, with project instruction files, MCP config and hooks disabled.',
     remediationTier: 1,
-    evidence: { triggers, checkoutStep: checkout.index + 1, step: step.id, path: ctx.a.path, ...locate(checkout.with.ref ?? pointed?.expr ?? 'gh pr checkout', ctx.a.content) },
+    evidence: { triggers, checkoutStep: checkout.index + 1, step: step.id, path: ctx.a.path, ...ciParts(ctx.a, [triggerPart(ctx.a, triggers), textPart(ctx.a, checkout.with.ref ?? pointed?.expr ?? 'gh pr checkout', 'sink', 'Checks Out The Pull Request'), agentPart(ctx.a, step, 'step')], locate(checkout.with.ref ?? pointed?.expr ?? 'gh pr checkout', ctx.a.content)) },
   }];
 }
 
@@ -300,7 +359,7 @@ function outputFindings(ctx          , step        )                    {
     detail: `${expr} is interpolated into ${sink.run ? 'a `run:` script' : 'a github-script body'} (step ${sink.index + 1}). The expression is substituted before the shell parses it, so whatever the model returns - including text an injected instruction made it return - runs as a command with the job's token.`,
     remediationText: 'Pass the agent output through an environment variable and treat it as data (quote it, validate it against an expected shape); never splice it into a script.',
     remediationTier: 1,
-    evidence: { expression: expr, producer: step.id, sinkStep: sink.index + 1, path: ctx.a.path, ...locate(expr, ctx.a.content) },
+    evidence: { expression: expr, producer: step.id, sinkStep: sink.index + 1, path: ctx.a.path, ...ciParts(ctx.a, [agentPart(ctx.a, step, 'source'), textPart(ctx.a, expr, 'sink', 'Runs The Output As Code')], locate(expr, ctx.a.content)) },
   }];
 }
 
@@ -321,7 +380,7 @@ function reachFindings(ctx          , step        )                    {
     });
   }
 
-  const holders = [...Object.entries(step.scopeEnv), ...Object.entries(step.with)].filter(([k]) => !isModelAuthInput(k) && !GH_TOKEN_KEY_RE.test(k)).map(([, v]) => v);
+  const holders = [...heldEnv(step), ...Object.entries(step.with)].filter(([k]) => !isModelAuthInput(k) && !GH_TOKEN_KEY_RE.test(k)).map(([, v]) => v);
   const secrets = uniq(matchesOf(holders.join('\n'), /\$\{\{\s*secrets\.([\w-]+)\s*\}\}/g).map((m) => /secrets\.([\w-]+)/.exec(m) [1]))
     .filter((s) => !MODEL_SECRET_RE.test(s));
   if (secrets.length && reachedByOutsiders(ctx, step)) {
@@ -434,7 +493,7 @@ function scriptInjectionFindings(a                  , wf            , privileged
   const out                    = [];
   for (const s of wf.jobs.flatMap((j) => j.steps)) {
     if (s.ai || !s.run) continue;
-    const exprs = untrustedRefs(s.run);
+    const exprs = untrustedRefs(s.run).filter((e) => liveRef(wf, e));
     if (!exprs.length) continue;
     out.push({
       class: 'INJECTION_FLAW',
