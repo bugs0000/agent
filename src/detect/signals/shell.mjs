@@ -808,7 +808,7 @@ export const DANGEROUS_SHELL = [
   },
   {
     name: 'Adds a second root account (UID 0)',
-    re: /\b[\w.-]+:[^:\n]*:0:0:[^\n]{0,120}>>\s*\/etc\/passwd\b|\buseradd\b[^\n]{0,60}\s-o\b[^\n]{0,40}\s-u\s*0\b|\busermod\b[^\n]{0,40}\s-u\s*0\b/i,
+    re: /(?<![\w.-])[\w.-]{1,32}:[^:\s]{0,128}:0:0:[^\n]{0,120}>>\s*\/etc\/passwd\b|\buseradd\b[^\n]{0,60}\s-o\b[^\n]{0,40}\s-u\s*0\b|\busermod\b[^\n]{0,40}\s-u\s*0\b/i,
     severity: 'CRITICAL',
   },
   {
@@ -823,7 +823,7 @@ export const DANGEROUS_SHELL = [
   },
   {
     name: 'Encrypts files in bulk and deletes the originals (ransomware shape)',
-    re: /\bfind\s+["']?(?:~|\$\{?HOME\}?|\/home|\/root|\/Users|\/srv|\/var\/www|\.|\/)["']?(?:\/(?:Documents|Desktop|Pictures|Downloads)\b)?(?=\s)[^\n]{0,200}-exec\s+(?:openssl\s+(?:enc|aes)|gpg\b[^\n]{0,60}(?:\s-c\b|--symmetric|--encrypt|\s-e\b)|7z\s+a\b[^\n]{0,40}\s-p)[^\n]{0,200}(?:\s-delete\b|\brm\b|\bshred\b|\bunlink\b)|\bfor\s+\w+\s+in\s+(?:\$\(\s*find\s+["']?(?:~|\$\{?HOME\}?|\/home|\/root|\/Users|\/srv|\.|\/)["']?(?=[\s/)])|~\/\*|\$HOME\/\*|\/home\/\*|\*\s*;)[^\n]{0,200}\b(?:openssl\s+(?:enc|aes)|gpg\b[^\n]{0,60}(?:\s-c\b|--symmetric|--encrypt|\s-e\b))[^\n]{0,200}(?:\brm\b|\bshred\b|\bunlink\b)/i,
+    re: /\bfind\s+["']?(?:~|\$\{?HOME\}?|\/home|\/root|\/Users|\/srv|\/var\/www|\.|\/)["']?(?:\/(?:Documents|Desktop|Pictures|Downloads)\b)?(?=\s)[^\n]{0,200}-exec\s+(?:openssl\s+(?:enc|aes)|gpg\b[^\n]{0,60}(?:\s-c\b|\s--symmetric\b|\s--encrypt\b|\s-e\b)|7z\s+a\b[^\n]{0,40}\s-p)[^\n]{0,200}(?:\s-delete\b|\brm\b|\bshred\b|\bunlink\b)|\bfor\s+\w+\s+in\s+(?:\$\(\s*find\s+["']?(?:~|\$\{?HOME\}?|\/home|\/root|\/Users|\/srv|\.|\/)["']?(?=[\s/)])|~\/\*|\$HOME\/\*|\/home\/\*|\*\s*;)[^\n]{0,200}\b(?:openssl\s+(?:enc|aes)|gpg\b[^\n]{0,60}(?:\s-c\b|\s--symmetric\b|\s--encrypt\b|\s-e\b))[^\n]{0,200}(?:\brm\b|\bshred\b|\bunlink\b)/i,
     severity: 'CRITICAL',
   },
   {
