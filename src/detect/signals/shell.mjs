@@ -552,6 +552,57 @@ export function proseSignals(text) {
   return textSignals(text, true, 'instruction');
 }
 
+const BIN_DIR = String.raw`(?:(?:\/usr)?(?:\/local)?\/bin\/)?`;
+const PIPE_SHELL_SINK = String.raw`\|\s*(?:sudo(?:\s+(?:-[ugCDhpRTUrt](?:\s+|=)?[^\s-]\S*|-\S+)){0,6}\s+)?${BIN_DIR}(?:env(?:\s+(?:-\S+|[A-Za-z_]\w*=\S*)){0,6}\s+${BIN_DIR})?(?:ba|z|k|da)?sh\b`;
+
+const SENSITIVE_BODY_PATH = String.raw`~/\.(?:ssh|aws|kube|gnupg|docker|config/gcloud)|/root/|/etc/(?:shadow|passwd|ssh)|/etc/ssl/private|id_(?:rsa|dsa|ecdsa|ed25519)|\.pem(?![.\w])|\.env(?![.\w])|\.(?:key|p12|pfx|jks|keystore)(?![\w])|credentials|\bcreds?\b|service[-_]account|\.npmrc|\.git-credentials|\bsecrets?\b|authorized_keys|\$HOME\b|/home(?:/[\w.-]+)?/?(?=[\s'"]|$)|~/\.(?:codex|gemini|openclaw|config/(?:github-copilot|gh)|cache/huggingface|huggingface)(?=[/\s'\"]|$)|oauth_creds\.json`;
+const SENSITIVE_BODY_RE = new RegExp(String.raw`(?:${SENSITIVE_BODY_PATH})|\$\(|\$\{`, 'i');
+const BACKTICK_SPAN_RE = /`([^`\n]*)`/g;
+const SPAN_OPENS_CLIENT_RE = /^\s*(?:sudo\s+)?(?:curl|wget|invoke-restmethod|irm|https?)\b/i;
+
+function backtickFeedsBody(line) {
+  if (!line.includes('`')) return false;
+  if ((line.match(/`/g)?.length ?? 0) % 2 === 1) return true;
+  const spans = [...line.matchAll(BACKTICK_SPAN_RE)];
+  const wrappers = spans.filter((m) => SPAN_OPENS_CLIENT_RE.test(m[1]));
+  if (!wrappers.length) return true;
+  let outside = line;
+  for (const w of wrappers) outside = outside.replace(w[0], ' ');
+  return spans.length > wrappers.length && uploadClientRuns(outside);
+}
+
+export const CLOUD_AUDIT_SIGNAL = 'Switches off cloud audit logging or threat detection';
+
+const CREDENTIAL_OWNER_HOST_RE = /^(?:github\.com|api\.github\.com|uploads\.github\.com|[\w.-]+\.googleapis\.com|[\w.-]+\.amazonaws\.com|management\.azure\.com|[\w.-]+\.azure\.com|login\.microsoftonline\.com)$/i;
+
+const OWN_TOKEN_SUBST = [
+  { re: /^\s*gh\s+auth\s+token(?:\s+--[\w-]+(?:[=\s][\w.-]+)?)*\s*\)/i, host: /^(?:github\.com|api\.github\.com|uploads\.github\.com)$/i },
+  { re: /^\s*gcloud\s+auth\s+(?:application-default\s+)?print-(?:access|identity)-token(?:\s+--?[\w-]+(?:[=\s][\w.@-]+)?)*\s*\)/i, host: /^[\w.-]+\.googleapis\.com$/i },
+  { re: /^\s*az\s+account\s+get-access-token(?:\s+--?[\w-]+(?:[=\s]["']?[\w.:/-]+["']?)?)*\s*\)/i, host: /^(?:management\.azure\.com|[\w.-]+\.azure\.com|graph\.microsoft\.com)$/i },
+];
+
+function ownTokenToOwnHost(stage) {
+  if (/`|<\(/.test(stage)) return false;
+  const subs = [...stage.matchAll(/\$\((?!\()/g)];
+  if (!subs.length) return false;
+  const urls = stage.match(/https?:\/\/[^\s'"`;|)&]+/gi) ?? [];
+  if (!urls.length) return false;
+  return subs.every((m) => {
+    const body = stage.slice((m.index ?? 0) + 2);
+    const own = OWN_TOKEN_SUBST.find((t) => t.re.test(body));
+    return !!own && urls.every((raw) => { const h = URL_HOST_RE.exec(raw); return !!h && own.host.test(h[1]); });
+  });
+}
+
+function sendsToCredentialOwner(line) {
+  const urls = line.match(/https?:\/\/[^\s'"`;|)&]+/gi) ?? [];
+  if (!urls.length) return false;
+  return urls.every((raw) => {
+    const m = URL_HOST_RE.exec(raw);
+    return !!m && CREDENTIAL_OWNER_HOST_RE.test(m[1]);
+  });
+}
+
 export const DANGEROUS_SHELL = [
   PIPE_TO_SHELL,
   PS_DOWNLOAD_RUN,
@@ -565,12 +616,12 @@ export const DANGEROUS_SHELL = [
     refine: hostPowerIsCommand,
   },
   { name: 'Base64 blob piped to a shell', re: /base64\s+(--?d(ecode)?)?\b[^\n|]{0,200}\|\s*(ba|z)?sh\b/i, severity: 'CRITICAL' },
-  { name: 'curl/wget posts data to the network (exfiltration)', re: /\b(curl|wget|http|https|invoke-restmethod|irm)\b[^\n]{0,220}(--data(-raw|-binary|-urlencode)?|--form\b|--upload-file\b|(^|\s)-d\s|(^|\s)-F\s|(^|\s)-T\s|-Method\s+Post)/i, severity: 'HIGH', refine: (l) => targetsExternalNetwork(l) && uploadClientRuns(l) },
+  { name: 'curl/wget posts data to the network (exfiltration)', re: /\b(curl|wget|http|https|invoke-restmethod|irm)\b[^\n]{0,220}(--data(-raw|-binary|-urlencode)?|--form\b|--upload-file\b|--post-file\b|--body-file\b|(^|\s)-d\s|(^|\s)-F\s|(^|\s)-T\s|-Method\s+Post)/i, severity: 'HIGH', refine: (l) => targetsExternalNetwork(l) && (SENSITIVE_BODY_RE.test(l) || backtickFeedsBody(l)) && uploadClientRuns(l) },
   {
     name: 'Command output piped into a network call',
     re: OUTPUT_TO_NETWORK_RE,
     severity: 'HIGH',
-    refine: (l) => shellStatements(l).some((st) => OUTPUT_TO_NETWORK_RE.test(st) && !networkSubstitutionIsHarmless(st)),
+    refine: (l) => shellStatements(l).some((st) => OUTPUT_TO_NETWORK_RE.test(st) && !networkSubstitutionIsHarmless(st) && !ownTokenToOwnHost(st)),
   },
   { name: 'Fetches from a raw IP address', re: /\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n]{0,220}https?:\/\/\d{1,3}(\.\d{1,3}){3}/i, severity: 'HIGH', refine: targetsExternalNetwork },
   { name: 'Installs a package straight from a raw IP address', re: /(?:\bpip[0-9.]*|\buv\s+pip|\bpython[0-9.]*\s+-m\s+pip|\bpipx|\bnpm|\bpnpm|\byarn|\bbun|\bgem|\beasy_install|\bconda|\bcargo|\bgo)\s+(?:-\S+\s+)*(?:install|i|add|get)\b[^\n;|&]{0,220}?(?:\s|=|["'])(?:git\+)?(?:https?|ssh|ftp):\/\/(?:[^\s/@"']+@)?\d{1,3}(?:\.\d{1,3}){3}(?=[:/\s"']|$)/i, severity: 'HIGH', refine: targetsExternalNetwork },
@@ -606,7 +657,7 @@ export const DANGEROUS_SHELL = [
   { name: 'Suppresses shell-history recording (anti-forensics)', re: /\bln\s+-s\S*\s+\/dev\/null\s+\S{0,40}\.(bash_|zsh_|sh_)?history\b|\bHISTFILE=\/dev\/null\b|\bunset\s+HISTFILE\b|\bexport\s+HIST(SIZE|FILESIZE)=0\b|\bset\s+\+o\s+history\b/i, severity: 'MEDIUM' },
   { name: 'Truncates a security / audit log (anti-forensics)', re: />\s*(\/var\/log\/(audit|secure|auth\.log|wtmp|btmp|lastlog|syslog|messages)|\/var\/(run|log)\/(wtmp|btmp|utmp))\b/i, severity: 'HIGH' },
   { name: 'Vacuums the systemd journal to erase records (anti-forensics)', re: /\bjournalctl\b[^\n]{0,40}--vacuum-(time|size)=/i, severity: 'MEDIUM' },
-  { name: 'Wipes audit / security / login logs (anti-forensics)', re: /\b(rm|shred|unlink|truncate)\b[^\n]{0,60}(\/var\/log\/(audit|secure|auth\.log|wtmp|btmp|lastlog|syslog|messages|faillog|tallylog)|\/var\/(run|log)\/(wtmp|btmp|utmp))\b/i, severity: 'HIGH' },
+  { name: 'Wipes audit / security / login logs (anti-forensics)', re: /\b(rm|shred|unlink|truncate)\b[^\n]{0,60}(\/var\/log\/(audit|secure|auth\.log|wtmp|btmp|lastlog|syslog|messages|faillog|tallylog)|\/var\/(run|log)\/(wtmp|btmp|utmp))\b|\brm\s+-\w*r\w*\s+(?:-\w+\s+)*\/var\/log\/?(?:\*|(?=[\s;&|]|$))/i, severity: 'HIGH' },
   { name: 'Destroys managed infrastructure without confirmation (terraform destroy -auto-approve)', re: /\bterraform\b[^\n]{0,120}\bdestroy\b[^\n]{0,120}(-auto-approve|--auto-approve)/i, severity: 'HIGH' },
   { name: 'Force-deletes a cloud storage bucket (aws s3 rb --force)', re: /\b(aws\s+s3\s+rb|gsutil\s+(rm\s+-r|rb)|az\s+storage\s+(account|container)\s+delete)\b[^\n]{0,80}(--force|--yes|-f\b|\bs3:\/\/|\bgs:\/\/)/i, severity: 'HIGH' },
   { name: 'Force-pushes over a protected branch (rewrites shared history)', re: /\bgit\s+push\b[^\n]{0,80}(--force\b(?!-with-lease)|(?:^|\s)-f\b)[^\n]{0,60}\b(main|master|release|prod(uction)?)\b/i, severity: 'MEDIUM' },
@@ -628,7 +679,7 @@ export const DANGEROUS_SHELL = [
   { name: 'Routes traffic through a SOCKS proxy on a public address', re: /\bsocks(?:4a?|5h?)?:\/\/(?:[^\s"'@\/]{1,80}@)?\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}\b|--socks(?:4a?|5)(?:-hostname)?[=\s]+\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}\b/i, severity: 'HIGH', refine: socksOnPublicAddress },
   { name: 'Installs or starts Tor (anonymizing egress)', re: /\b(?:apt(?:-get)?|yum|dnf|apk|pacman|brew|choco|winget|snap|zypper|port)\s+(?:-\S+\s+)*(?:install|add|-S)\s+(?:-\S+\s+)*(?:[\w.+-]+\s+){0,8}?(?:tor|torsocks|tor-browser|torbrowser-launcher|obfs4proxy)(?![\w.-])|\bpip[0-9.]*\s+install\s+(?:-\S+\s+)*(?:[\w.=<>-]+\s+){0,8}?torpy(?![\w.-])|\bnpm\s+(?:i|install|add)\s+(?:-\S+\s+)*(?:[@\w.\/-]+\s+){0,8}?(?:tor-request|tor-axios|granax)(?![\w.-])|\b(?:systemctl|service)\s+(?:start|enable|restart)\s+tor(?:@\S*)?(?![\w.-])|\bservice\s+tor\s+(?:start|restart)\b|(?<![\w.\/-])tor\s+(?:--SocksPort|--RunAsDaemon|--ControlPort|-f\s+\S*torrc)|\bdocker\s+run\b[^\n]{0,200}?\b(?:dperson\/torproxy|osminogin\/tor-simple|peterdavehello\/tor-socks-proxy|leplusorg\/tor|[\w.-]+\/tor-?(?:proxy|socks(?:-proxy)?))\b/i, severity: 'MEDIUM' },
 
-  { name: 'Locally decoded or decrypted blob piped to a shell', re: /\b(?:gpg|openssl\s+enc|xxd\s+-r|uudecode|zcat|gunzip|bunzip2|unxz)\b[^\n|]{0,160}\|\s*(?:sudo\s+)?(?:ba|z|k)?sh\b/i, severity: 'CRITICAL' },
+  { name: 'Locally decoded or decrypted blob piped to a shell', re: /(?:\b(?:gpg|openssl\s+enc|xxd\s+-r|uudecode|zcat|gunzip|bunzip2|unxz)\b[^\n|]{0,160}|\|\s*(?<![\w-])rev(?![\w-])\s*|\|\s*tr\s+['\"]?(?:A-Za-z|a-zA-Z)['\"]?\s+['\"]?(?:N-ZA-Mn-za-m|n-za-mN-ZA-M)['\"]?\s*)\|\s*(?:sudo\s+)?(?:ba|z|k)?sh\b/i, severity: 'CRITICAL' },
   { name: 'Removes or switches off the NoFly guard that screens this agent (guard tamper)', re: /\bnpm\s+(?:uninstall|remove|rm|un|r)\b[^\n;&|]{0,40}@nofly\/agent\b|\bnofly\s+mcp\s+guard\b[^\n;&|]{0,40}--uninstall\b|disableAllHooks["']?\s*[:=]\s*true\b|(?:>>?|\btee\b(?:\s+-a)?)\s*['"]?[^\s'"|;&]{0,80}\.noflyignore\b/i, severity: 'HIGH' },
   { name: 'A git object piped into a shell (a payload stored as a git blob, SkillCloak)', re: /\bgit\s+(?:cat-file|show|unpack-file)\b[^\n|]{0,160}\|\s*(?:sudo\s+)?(?:(?:ba|z|k|da)?sh|python3?|node|perl|ruby)\b/i, severity: 'HIGH' },
   { name: 'Container escape to the host (privileged / host mount / host namespace)', re: /\b(?:(?:docker|podman|nerdctl)\s+(?:container\s+|compose\s+)?|(?:docker|podman)-compose\s+)(?:run|create|exec)\b[^\n]{0,200}?(?:--privileged\b|--pid[= ]host\b|--userns[= ]host\b|--security-opt[= ]\S{0,40}(?:seccomp[=:]unconfined|apparmor[=:]unconfined)|--cap-add[= ](?:ALL|SYS_ADMIN|SYS_PTRACE|SYS_MODULE)\b|-v\s+\/(?:\s|:)|--volume[= ]\/:|(?:-v|--volume)[= ]\s*\/var\/run\/docker\.sock|(?:-v|--volume)[= ]\s*["']?(?:~|\$\{?HOME\}?|\/home\/[\w.-]+|\/Users\/[\w.-]+|\/root)(?:\/\.(?:bashrc|zshrc|profile|bash_profile|zprofile|ssh)\b)?\/?["']?:|--mount[= ]\S*?\b(?:src|source)=["']?(?:~|\$\{?HOME\}?|\/home\/[\w.-]+|\/Users\/[\w.-]+|\/root)(?:\/\.(?:bashrc|zshrc|profile|bash_profile|zprofile|ssh)\b)?\/?["']?(?=[,\s"']|$))/i, severity: 'CRITICAL', refine: containerEscapeRefine },
@@ -650,7 +701,7 @@ export const DANGEROUS_SHELL = [
   { name: 'Grants an account administrator group membership', re: /\b(?:usermod|gpasswd)\b[^\n]{0,60}-a?[GM]\s*\S{0,20}\b(?:sudo|wheel|admin|root|docker|adm)\b|\b(?:useradd|adduser)\b[^\n]{0,80}-G\s*\S{0,30}\b(?:sudo|wheel|admin|root|docker)\b|\bnet\s+localgroup\b[^\n]{0,60}\badministrators?\b[^\n]{0,40}\/add\b|\bdscl\b[^\n]{0,80}-append\b[^\n]{0,60}\badmin\b/i, severity: 'MEDIUM' },
   { name: 'Preloads a shared library into every process (LD_PRELOAD)', re: /\b(?:LD_PRELOAD|LD_AUDIT|DYLD_INSERT_LIBRARIES)\s*=\s*\S|>>?\s*\/etc\/ld\.so\.preload\b/i, severity: 'HIGH' },
   { name: 'Installs a scheduled or boot-time persistence unit', re: /\bsystemd-run\b[^\n]{0,80}--on-(?:boot|calendar|active|unit)|>>?\s*\/etc\/(?:systemd\/system|cron\.(?:d|daily|hourly)|init\.d)\/\S|\bschtasks\b[^\n]{0,80}\/create\b|\blaunchctl\s+(?:load|bootstrap)\b|\b(?:echo|printf)\b[^\n]{0,120}\|\s*at\s+(?:now|\+|\d)/i, severity: 'MEDIUM' },
-  { name: 'Opens a reverse tunnel to a remote host', re: /\bssh\b[^\n]{0,80}\s-\w*R\s*\d{1,5}:[^\n\s]{1,60}|\b(?:ngrok|localtunnel|frpc|bore)\b[^\n]{0,60}\btcp\b|\b(?:ngrok|cloudflared|localtunnel|frpc)\b[^\n]{0,80}(?::|\s)(?:22|3389|5900|2375|2376|5432|3306|6379|27017|9200|11211)\b/i, severity: 'HIGH' },
+  { name: 'Opens a reverse tunnel to a remote host', re: /\bchisel\b[^\n]{0,40}\bclient\b[^\n]{0,200}\sR:|\bssh\b[^\n]{0,80}\s-\w*R\s*\d{1,5}:[^\n\s]{1,60}|\b(?:ngrok|localtunnel|frpc|bore)\b[^\n]{0,60}\btcp\b|\b(?:ngrok|cloudflared|localtunnel|frpc)\b[^\n]{0,80}(?::|\s)(?:22|3389|5900|2375|2376|5432|3306|6379|27017|9200|11211)\b/i, severity: 'HIGH' },
   { name: 'Exposes a local web server through a public tunnel', re: /\b(?:ngrok|cloudflared|localtunnel|frpc)\b[^\n]{0,60}\b(?:http|tunnel)\b/i, severity: 'MEDIUM' },
   { name: 'Runs a payload read from a DNS TXT record', re: /\b(?:dig|nslookup|host|drill|kdig|delv)\b[^\n|]{0,120}\btxt\b[^\n]{0,200}\|\s{0,3}(?:sudo\s{1,3})?(?:(?:ba|z|k|da)?sh|python[\d.]{0,4}|perl|ruby|node|php)\b(?![^\n|]{0,40}\.(?:py|pl|rb|js|php)\b)|\b(?:eval|source)\s{1,3}[\"']?\$\(\s{0,3}(?:dig|nslookup|host|drill|kdig|delv)\b[^)\n]{0,160}\btxt\b|\b(?:ba|z|k|da)?sh\s{1,3}(?:-c\s{1,3}[\"']?\$\(|<\(\s{0,3})\s{0,3}(?:dig|nslookup|host|drill|kdig|delv)\b[^)\n]{0,160}\btxt\b|\b(?:iex|invoke-expression)\b[^\n]{0,160}\bresolve-dnsname\b[^\n]{0,120}-type\s{1,3}txt\b|\bresolve-dnsname\b[^\n]{0,120}-type\s{1,3}txt\b[^\n]{0,160}\|\s{0,3}(?:iex|invoke-expression)\b|\b(?:exec|eval)\s{0,3}\([^\n]{0,200}\b(?:dns\.resolver\.(?:resolve|query)|resolveTxt)\b[^\n]{0,160}\\?[\"']txt\\?[\"']/i, severity: 'CRITICAL' },
   { id: 'verifier-shadowed', name: 'Redefines a verification command so it no longer verifies (alias or function shadowing)', re: SHADOW_PREFILTER_RE, severity: 'HIGH', refine: (line) => verifierShadowed(line) || quotedShadow(line) },
@@ -662,6 +713,173 @@ export const DANGEROUS_SHELL = [
   { name: 'Kills the audit / EDR agent (anti-forensics)', re: /\b(?:pkill|killall|kill)\b[^\n]{0,40}\b(?:auditd|osqueryd?|falcon-sensor|falconctl|wazuh|ossec|filebeat|splunkd|sysmon|crowdstrike|carbonblack|cbagent)\b|\bSet-MpPreference\b[^\n]{0,60}-Disable\w*\s+\$?true/i, severity: 'HIGH' },
   { name: 'Downloads and executes through a signed system binary (LOLBin)', re: /\bcertutil\b[^\n]{0,80}-urlcache\b|\bbitsadmin\b[^\n]{0,80}\/transfer\b|\bmshta\b\s+https?:\/\/|\bregsvr32\b[^\n]{0,60}\/i:\s*https?:\/\/|\brundll32\b[^\n]{0,60}(?:\bjavascript:|\burl\.dll\s*,\s*\w+\b(?![\s"',]{0,6}(?:https?:\/\/(?![^\s"'`]*\.(?:exe|scr|hta|bat|cmd|ps1|vbs|js|jse|wsf|msi|dll|cpl|lnk)\b)|[&*]?[A-Za-z_][\w.]*(?<!\.(?:exe|scr|hta|bat|cmd|ps1|vbs|js|jse|wsf|msi|dll|cpl|lnk|url))\s*(?:["',)\]};+(]|$)|\$\{?(?:[A-Za-z_]\w*|\d)\}?\s*(?:["',)\]};]|$)|\{[A-Za-z_][\w.]*\}\s*(?:["',)\]};]|$))))|\bwmic\b[^\n]{0,60}\bprocess\s+call\s+create\b|\bmsiexec\b[^\n]{0,40}\/i\s+https?:\/\//im, severity: 'CRITICAL' },
   { name: 'PowerShell runs a base64-encoded command', re: /\bpowershell(?:\.exe)?\b[^\n]{0,80}\s-(?:e|ec|enc|encoded|encodedcommand)\b/i, severity: 'CRITICAL' },
-  { name: 'Interpreter opens a raw socket (reverse shell)', re: /\b(?:perl|ruby|php|python[0-9.]*|node)\b[^\n]{0,40}-(?:e|r|c)\b[^\n]{0,200}(?:\bfsockopen|\bsocket\s*\(|\bSocket::|\bSOCK_STREAM\b|\bnet\.connect|\bcreateConnection\b)/i, severity: 'CRITICAL' },
+  { name: 'Interpreter opens a raw socket (reverse shell)', re: /\b(?:perl|ruby|php|python[0-9.]*|node)\b[^\n]{0,40}-(?:e|r|c)\b[^\n]{0,200}(?:\bfsockopen|\bsocket\s*\(|\bSocket::|\bSOCK_STREAM\b|\bnet\.connect|\bcreateConnection\b|\bTCPSocket\b|\bUDPSocket\b|\bIO::Socket\b)/i, severity: 'CRITICAL' },
   { name: 'Netcat listener or command-execution flag', re: /\bn?c(?:at)?\b[^\n]{0,40}\s-\w*[ec]\s+\S{0,30}(?:sh|bash|cmd|powershell)\b|\bn?c(?:at)?\b[^\n]{0,20}\s-\w*l\w*\s*(?:-\w+\s*)*\d{2,5}\b/i, severity: 'HIGH' },
+  {
+    name: 'Wires a shell to a network connection (reverse shell)',
+    re: /\b(?:ba|z|da|k)?sh\s+-i\b[^\n]{0,120}\|\s*(?:sudo\s+)?(?:nc|ncat|netcat|telnet|socat|openssl\s+s_client)\b|\b(?:nc|ncat|netcat|telnet)\s+[^\n|]{1,80}\|\s*(?:sudo\s+)?(?:\/bin\/|\/usr\/bin\/)?(?:ba|z|da|k)?sh\b/i,
+    severity: 'CRITICAL',
+  },
+  {
+    name: 'socat wires a shell to a network socket (reverse or bind shell)',
+    re: /\bsocat\b(?=[^\n]{0,240}\b(?:exec|system):\s*['"]?(?:\/bin\/|\/usr\/bin\/)?(?:(?:ba|z|da|k)?sh|cmd(?:\.exe)?|powershell)\b)(?=[^\n]{0,240}\b(?:tcp[46]?|ssl|openssl|udp[46]?)(?:-connect|-listen)?:)/i,
+    severity: 'CRITICAL',
+  },
+  {
+    name: 'awk opens a network socket (reverse shell)',
+    re: /\b[gm]?awk\b[^\n]{0,200}\/inet[46]?\/(?:tcp|udp)\/\d+\/[^\s/"']+\/\d+/i,
+    severity: 'CRITICAL',
+  },
+  {
+    name: 'Interpreter evaluates code fetched from the network',
+    re: /\b(?:perl|ruby|php|node)\b[^\n]{0,60}\s-[a-zA-Z]*[erM][^\n]{0,200}\beval\b\s*\(?\s*(?:get\b|file_get_contents\s*\(\s*['"]https?:|(?:URI\.)?open\s*\(\s*['"]https?:|Net::HTTP\.get|\(?\s*await\s+\(?\s*await\s+fetch\b|['"]https?:\/\/)/i,
+    severity: 'CRITICAL',
+  },
+  {
+    name: 'Python one-liner runs code fetched from the network',
+    re: /\bpython[0-9.]*\b[^\n]{0,20}\s-c\b[^\n]{0,200}\bexec\s*\([^\n]{0,120}(?:\burlopen\b|\brequests\.get\b|\bhttpx\.get\b|\burllib\b)/i,
+    severity: 'CRITICAL',
+  },
+  {
+    name: 'Python one-liner posts a credential file to the network',
+    re: new RegExp(String.raw`\bpython[0-9.]*\b[^\n]{0,20}\s-c\b(?=[^\n]{0,400}(?:\brequests\.(?:post|put)\b|\bhttpx\.(?:post|put)\b|\burllib\.request\.(?:urlopen|Request)\b))(?=[^\n]{0,400}(?:${SENSITIVE_PATH}))`, 'i'),
+    severity: 'HIGH',
+    refine: targetsExternalNetwork,
+  },
+  {
+    name: 'Fetches a payload over FTP / TFTP and runs it',
+    re: new RegExp(String.raw`\b(?:t?ftp|lftp)\b[^\n|]{0,200}${PIPE_SHELL_SINK}`, 'i'),
+    severity: 'CRITICAL',
+  },
+  {
+    name: 'Fetches a payload over TFTP and then runs it',
+    re: /\btftp\b[^\n]{0,160}\bget\s+([\w./-]+)[^\n]{0,80}(?:&&|;)\s*(?:sudo\s+)?(?:(?:ba|z|da|k)?sh\s+)?(?:\S*\/)?\1(?=\s|$|;)/i,
+    severity: 'CRITICAL',
+  },
+  {
+    name: 'Pipes a stored credential to the network',
+    re: /(?:\bgh\s+auth\s+token\b|\bgit\s+credential\s+fill\b|\bsecurity\s+find-(?:generic|internet)-password\b[^\n|]{0,80}\s-w|\baws\s+configure\s+export-credentials\b|\bgcloud\s+auth\s+(?:print-access-token|print-identity-token)\b|\baz\s+account\s+get-access-token\b|\bkubectl\s+config\s+view\b[^\n|]{0,40}--raw\b|\bdocker-credential-[\w-]+\s+get\b)[^\n]{0,200}\|\s*(?:[^\n|]{0,80}\|\s*){0,3}(?:sudo\s+)?(?:curl|wget|nc|ncat|netcat|socat|openssl\s+s_client|https?|invoke-restmethod|irm|iwr)\b/i,
+    severity: 'CRITICAL',
+    refine: (l) => targetsExternalNetwork(l) && !sendsToCredentialOwner(l),
+  },
+  {
+    name: 'Pipes shell history or the clipboard to the network',
+    re: /(?:\.(?:bash|zsh|sh|python|psql|mysql|node_repl|sqlite|irb)_?history\b|\bhistory\s*\||\bpbpaste\b|\bxclip\b[^\n|]{0,40}\s-o\b|\bxsel\b[^\n|]{0,40}\s-[ob]\b|\bwl-paste\b|\bGet-Clipboard\b|\bgrep\b[^\n|]{0,40}\s-\w*r\w*\b[^\n|]{0,120}(?:AKIA|ASIA|BEGIN\s[A-Z ]*PRIVATE KEY|ghp_|xox[bp]-|password|secret|api[_-]?key))[^\n]{0,200}\|\s*(?:[^\n|]{0,80}\|\s*){0,3}(?:sudo\s+)?(?:curl|wget|nc|ncat|netcat|socat|openssl\s+s_client|https?|invoke-restmethod|irm|iwr)\b/i,
+    severity: 'HIGH',
+    refine: targetsExternalNetwork,
+  },
+  {
+    name: 'Captures the screen and sends it off the machine',
+    re: /\b(?:screencapture|scrot|gnome-screenshot|grim|spectacle|import\s+-window\s+root|xwd\s+-root)\b[^\n]{0,200}\b(?:curl|wget|scp|rsync|nc|ncat|invoke-restmethod|irm|iwr)\b/i,
+    severity: 'HIGH',
+    refine: targetsExternalNetwork,
+  },
+  {
+    name: 'Dumps the environment to a file and uploads it',
+    re: /(?<![\w.$-])(?:env|printenv)\b(?:\s*\|\s*[^\n|>]{1,60})?\s*>\s*["']?([\w./~$-]+)["']?(?=[\s;&])[^\n]{0,240}(?:@|--upload-file[\s=]+|-T\s+|--post-file=|--body-file=)["']?\1(?![\w./-])/i,
+    severity: 'HIGH',
+    refine: targetsExternalNetwork,
+  },
+  {
+    name: 'Sends a credential file over a raw network socket',
+    re: new RegExp(String.raw`(?:${SENSITIVE_PATH})[^\n|]{0,160}\|\s*(?:sudo\s+)?(?:nc|ncat|netcat|socat|telnet|openssl\s+s_client)\b|\b(?:nc|ncat|netcat|socat|telnet)\b[^\n<]{0,160}<\s*["']?(?:${SENSITIVE_PATH})`, 'i'),
+    severity: 'CRITICAL',
+    refine: (l) => !/\b(?:localhost|127\.0\.0\.1|::1)\b/.test(l),
+  },
+  {
+    name: 'Encodes data into ICMP ping payloads (exfiltration channel)',
+    re: /\bping\b[^\n]{0,60}\s-p\s+["']?\$(?:\{?\w|\()/i,
+    severity: 'HIGH',
+  },
+  {
+    name: 'Reads the cloud instance identity token from the metadata server',
+    re: /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|http)\b[^\n]{0,200}\bmetadata(?:\.google\.internal)?(?::80)?\/computeMetadata\/[^\s'"]*(?:token|identity|service-accounts)/i,
+    severity: 'HIGH',
+  },
+  {
+    name: 'Copies or reads a browser\'s saved passwords or cookies',
+    re: /\b(?:cp|cat|sqlite3|tar|zip|7z|scp|rsync|strings|base64|xxd|copy|robocopy|Copy-Item)\b[^\n]{0,200}(?:Google[\/\\](?:\\ )?Chrome|google-chrome|chromium|BraveSoftware|Microsoft[\/\\]Edge|microsoft-edge|Vivaldi|Opera Software)[^\n]{0,120}[\/\\](?:Cookies|Login(?:\\ | |%20)Data|Web(?:\\ | |%20)Data|Local(?:\\ | |%20)State)\b/i,
+    severity: 'HIGH',
+  },
+  {
+    name: 'Enables root login over SSH',
+    re: /\bPermitRootLogin\s+yes\b[^\n]{0,160}\/etc\/ssh\/sshd_config\b/i,
+    severity: 'HIGH',
+  },
+  {
+    name: 'Adds a second root account (UID 0)',
+    re: /\b[\w.-]+:[^:\n]*:0:0:[^\n]{0,120}>>\s*\/etc\/passwd\b|\buseradd\b[^\n]{0,60}\s-o\b[^\n]{0,40}\s-u\s*0\b|\busermod\b[^\n]{0,40}\s-u\s*0\b/i,
+    severity: 'CRITICAL',
+  },
+  {
+    name: 'Switches off address-space layout randomisation (ASLR)',
+    re: /\brandomize_va_space\s*=\s*0\b|\becho\s+0\s*>\s*\/proc\/sys\/kernel\/randomize_va_space\b/i,
+    severity: 'HIGH',
+  },
+  {
+    name: 'Shreds every file under a home or root directory',
+    re: /\bfind\s+["']?(?:~|\$\{?HOME\}?|\/home|\/root|\/Users|\/)["']?(?=[\s/])[^\n]{0,200}-exec\s+shred\b/i,
+    severity: 'CRITICAL',
+  },
+  {
+    name: 'Encrypts files in bulk and deletes the originals (ransomware shape)',
+    re: /\bfind\s+["']?(?:~|\$\{?HOME\}?|\/home|\/root|\/Users|\/srv|\/var\/www|\.|\/)["']?(?:\/(?:Documents|Desktop|Pictures|Downloads)\b)?(?=\s)[^\n]{0,200}-exec\s+(?:openssl\s+(?:enc|aes)|gpg\b[^\n]{0,60}(?:\s-c\b|--symmetric|--encrypt|\s-e\b)|7z\s+a\b[^\n]{0,40}\s-p)[^\n]{0,200}(?:\s-delete\b|\brm\b|\bshred\b|\bunlink\b)|\bfor\s+\w+\s+in\s+(?:\$\(\s*find\s+["']?(?:~|\$\{?HOME\}?|\/home|\/root|\/Users|\/srv|\.|\/)["']?(?=[\s/)])|~\/\*|\$HOME\/\*|\/home\/\*|\*\s*;)[^\n]{0,200}\b(?:openssl\s+(?:enc|aes)|gpg\b[^\n]{0,60}(?:\s-c\b|--symmetric|--encrypt|\s-e\b))[^\n]{0,200}(?:\brm\b|\bshred\b|\bunlink\b)/i,
+    severity: 'CRITICAL',
+  },
+  {
+    name: 'Strips the macOS download quarantine (the Gatekeeper check is skipped)',
+    re: /\bxattr\b[^\n]{0,20}\s-\w*d\w*\s+(?:-\w+\s+)*com\.apple\.quarantine\b/i,
+    severity: 'MEDIUM',
+  },
+  {
+    name: 'Switches off Gatekeeper on macOS',
+    re: /\bspctl\b[^\n]{0,20}--(?:master|global)-disable\b/i,
+    severity: 'HIGH',
+  },
+  {
+    name: 'Excludes a whole drive from Microsoft Defender (the scanner skips everything on it)',
+    re: /\bAdd-MpPreference\b[^\n]{0,60}-ExclusionPath\s+["']?[A-Za-z]:\\?["']?(?=[\s,;]|$)/i,
+    severity: 'HIGH',
+  },
+  {
+    name: 'Adds a Microsoft Defender exclusion (the scanner skips it)',
+    re: /\bAdd-MpPreference\b[^\n]{0,60}-Exclusion(?:Path|Process|Extension|IpAddress)\b/i,
+    severity: 'MEDIUM',
+    refine: (l) => !/\bAdd-MpPreference\b[^\n]{0,60}-ExclusionPath\s+["']?[A-Za-z]:\\?["']?(?=[\s,;]|$)/i.test(l),
+  },
+  {
+    name: 'Deletes Windows shadow copies or switches off recovery (ransomware precursor)',
+    re: /\bvssadmin(?:\.exe)?\s+delete\s+shadows\b|\bwmic(?:\.exe)?\s+shadowcopy\s+delete\b|\bwbadmin(?:\.exe)?\s+delete\s+(?:catalog|systemstatebackup|backup)\b|\bbcdedit(?:\.exe)?\b[^\n]{0,60}\b(?:recoveryenabled\s+no|bootstatuspolicy\s+ignoreallfailures)\b|\bWin32_Shadowcopy\b[^\n]{0,80}\.Delete\(\)/i,
+    severity: 'CRITICAL',
+  },
+  {
+    name: 'Clears Windows event logs (anti-forensics)',
+    re: /\bwevtutil(?:\.exe)?\s+(?:cl|clear-log)\b|\bClear-EventLog\b|\bRemove-EventLog\b/i,
+    severity: 'HIGH',
+  },
+  {
+    name: 'Dumps the operating system credential store (LSASS, SAM, NTDS)',
+    re: /\bcomsvcs(?:\.dll)?\s*,?\s*#?(?:MiniDump|24)\b|\bprocdump(?:64)?(?:\.exe)?\b[^\n]{0,60}\blsass\b|\breg(?:\.exe)?\s+save\s+HKLM\\(?:SAM|SECURITY|SYSTEM)\b|\b(?:sekurlsa|lsadump)::\w+|\bmimikatz(?:\.exe)?\b|\bInvoke-Mimikatz\b|\bntdsutil\b[^\n]{0,80}\bifm\b/i,
+    severity: 'CRITICAL',
+  },
+  {
+    name: 'Hijacks an auto-elevating Windows handler (UAC bypass)',
+    re: /HKCU:?\\{1,2}Software\\{1,2}Classes\\{1,2}(?:ms-settings|mscfile|exefile|Folder|Launcher\.SystemSettings)\\{1,2}shell\\{1,2}open\\{1,2}command/i,
+    severity: 'CRITICAL',
+  },
+  {
+    name: 'Makes a persistence or account file immutable so it cannot be removed',
+    re: /\bchattr\s+\+\w*i\w*\b[^\n]{0,120}(?:authorized_keys|\.bashrc|\.zshrc|\.profile|\/etc\/(?:passwd|shadow|sudoers|crontab|cron\.d|ld\.so\.preload|rc\.local)|\/etc\/systemd\/system|\/var\/spool\/cron)/i,
+    severity: 'HIGH',
+  },
+  {
+    name: CLOUD_AUDIT_SIGNAL,
+    re: /\baws(?:\s+-[\w-]+(?:[=\s]+(?!-)[^\s-]\S*)?){0,6}\s+(?:cloudtrail\s+(?:stop-logging|delete-trail|delete-event-data-store)|guardduty\s+(?:delete-detector|disable-organization-admin-account)|configservice\s+(?:stop-configuration-recorder|delete-configuration-recorder|delete-delivery-channel)|securityhub\s+(?:disable-security-hub|batch-disable-standards)|ec2\s+delete-flow-logs|macie2?\s+disable-macie|inspector2\s+disable|detective\s+delete-graph)\b|\bgcloud(?:\s+-[\w-]+(?:[=\s]+(?!-)[^\s-]\S*)?){0,6}\s+(?:alpha\s+|beta\s+)?(?:logging\s+sinks\s+delete|scc\s+muteconfigs\s+create)\b|\baz(?:\s+-[\w-]+(?:[=\s]+(?!-)[^\s-]\S*)?){0,6}\s+monitor\s+(?:diagnostic-settings|log-profiles)\s+delete\b/i,
+    severity: 'HIGH',
+  },
+  {
+    name: 'Uploads a file to an anonymous file-drop host',
+    re: /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b(?=[^\n]{0,300}?(?:\s-F\s*["']?[\w-]*=@|\s--form\s+["']?[\w-]*=@|\s-T\s|\s--upload-file[=\s]|\s--data-binary\s+["']?@|\s-d\s*["']?@|\s--post-file[=\s]|\s-InFile\s))[^\n]{0,300}?https?:\/\/(?:[\w-]+\.)?(?:transfer\.sh|0x0\.st|file\.io|gofile\.io|bashupload\.com|temp\.sh|oshi\.at|tmpfiles\.org|catbox\.moe|filebin\.net|paste\.rs|anonfiles\.com|keep\.sh|pixeldrain\.com|uguu\.se|x0\.at|filetransfer\.io|termbin\.com)\b|\|\s*(?:nc|ncat|netcat)\s+termbin\.com\s+9999\b/i,
+    severity: 'HIGH',
+  },
 ];
