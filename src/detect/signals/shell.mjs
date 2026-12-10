@@ -177,7 +177,7 @@ function powerWordIsValue(line        , at        , word        )          {
     const outside = line.slice(0, at - 1);
     if (/[`'"][^`'"\n]{1,40}[`'"]\s*(?:,|\||\/|\bor\b|\band\b)\s*(?:(?:or|and)\s+)?$/i.test(outside)) return true;
     if (/^\s*(?:,|\||\/|\bor\b|\band\b)\s*(?:(?:or|and)\s+)?[`'"]/i.test(line.slice(end + 1))) return true;
-    const key = outside.match(/["']?([\w-]+)["']?\s*:\s*$/);
+    const key = outside.match(/(?:^|[^\w-])["']?([\w-]+)["']?\s*:\s*$/);
     if (key && !POWER_COMMAND_KEY_RE.test(key[1])) return true;
     if (open === '`' && word.toLowerCase() === 'halt' && !POWER_EXEC_VERB_RE.test(outside)) return true;
   }
@@ -1749,7 +1749,7 @@ function foreignSkillDefinition(line        )          {
   if (AGENT_SKILLS_LISTING_RE.test(line)) return true;
   for (const m of line.matchAll(SKILL_DEFINITION_PATH_RE)) {
     if (m[0].startsWith('.')) return true;
-    const lead = /[^\s'"`()[\]<>=:,]*$/.exec(line.slice(0, m.index))?.[0] ?? '';
+    const lead = /(?:^|[\s'"`()[\]<>=:,])([^\s'"`()[\]<>=:,]*)$/.exec(line.slice(0, m.index))?.[1] ?? '';
     if (!/^(?:\.[/\\])?(?:(?!\.\.)[\w.-]+[/\\])*$/.test(lead)) return true;
   }
   return false;
@@ -1822,7 +1822,7 @@ const PRINT_ONLY_LINE_RE =
 
 const PRINT_HELPER_DEF_RE = /^[ \t]*(?:function[ \t]+)?([A-Za-z_][\w-]{0,40})[ \t]*(?:\(\)[ \t]*)?\{([^{}]{0,400})\}/gm;
 const PRINT_STATEMENT_RE = /^(?:(?:printf|echo)\b[^|`;&]*|exit(?:[ \t]+\$?\w+)?|return(?:[ \t]+\$?\w+)?|:)?$/;
-const STATEMENT_REDIRECT_RE = /[ \t]*(?:[12]?>&[ \t]*[12]|[12]?>[ \t]*\/dev\/(?:null|stderr|stdout))$/;
+const STATEMENT_REDIRECT_RE = /(?<![ \t])[ \t]*(?:[12]?>&[ \t]*[12]|[12]?>[ \t]*\/dev\/(?:null|stderr|stdout))$/;
 
 let printHelperCache                                             = null;
 
