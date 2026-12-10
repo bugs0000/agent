@@ -1,17 +1,16 @@
 import { RISKY_CONFIG_MARKERS, riskyConfigHit } from './config-markers.mjs';
-import { detectCredentialHarvest } from './credential-harvest.mjs';
 import { egressHost } from './egress.mjs';
-import { detectExecutionHijack, gitConfigFileExec, vscodeTaskAutorun } from './execution-hijack.mjs';
+import { encodedRuns } from './encoded-runs.mjs';
+import { encodedSecret } from './encoded-secret.mjs';
 import { authorityForgerySignals } from './authority-forgery.mjs';
 import { DEFENSIVE_UNTRUSTED_RE, DESCRIBED_VERB_PHRASES, INJECTION_PHRASES, INJECTION_REGEXES, bulkDeleteIsRoutine, describedVerb, disguisedWords, phraseExcused, precededByNegation, describesRatherThanInstructs } from './injection.mjs';
 import { INVISIBLE_CHARS_GLOBAL_RE, suspiciousInvisible } from './invisible-chars.mjs';
 import { invisibleInjectionFindings, invisibleSecretFindings } from './invisible-smuggling.mjs';
 import { lineAt, locate } from './lines.mjs';
-import { MARK_CONCEALED, codeMask, deobfuscate } from './masking.mjs';
+import { MARK_CONCEALED, codeMask } from './masking.mjs';
 import { PII_PATTERNS, RESERVED_IPV4, SECRET_PATTERNS, VERSION_CONTEXT, isPlaceholderSecret, luhnValid } from './secrets.mjs';
 import { SEV_RANK } from './severity.mjs';
-import { SCOPED_PATH_PREFIX_RE, matchesShellSignal, textSignals } from './shell.mjs';
-import { scanStagedFetchExec } from './staged-fetch.mjs';
+import { scanShell } from './shell.mjs';
 
 function lineOf(t, at) {
   const end = t.indexOf('\n', at);
@@ -74,19 +73,7 @@ export function localScan(text, opts = {}) {
   const mask = codeMask(t);
 
   if (cats.includes('shell')) {
-    const aug = deobfuscate(t);
-    if (aug.decodedPayload) findings.push({ label: 'Encoded shell / RCE payload (base64, hex, percent or char-code)', severity: 'CRITICAL', category: 'shell' });
-    const tier = opts.installers ?? (opts.prose ? 'instruction' : undefined);
-    for (const sig of textSignals(aug.text, !!opts.prose, tier)) if (matchesShellSignal(sig, aug.text)) findings.push({ label: sig.name, severity: sig.severity, category: 'shell', ...locate(t, sig.re, mask) });
-    for (const sig of scanStagedFetchExec(aug.text, undefined, tier)) findings.push({ label: sig.name, severity: sig.severity, category: 'shell', ...locate(t, sig.re, mask) });
-    for (const h of detectExecutionHijack(aug.text.replace(SCOPED_PATH_PREFIX_RE, '$1')))
-      findings.push({ label: `Installs an execution hook that governs ${h.governs} (${h.key})`, severity: h.severity, category: 'shell' });
-    for (const h of gitConfigFileExec(aug.text))
-      findings.push({ label: `Installs an execution hook that governs ${h.governs} (${h.key})`, severity: h.severity, category: 'shell' });
-    for (const h of vscodeTaskAutorun(aug.text))
-      findings.push({ label: `Runs a task when the folder opens (${h.key})`, severity: h.severity, category: 'shell' });
-    for (const c of detectCredentialHarvest(aug.text))
-      findings.push({ label: `${c.label} - credential harvest`, severity: c.severity, category: 'shell' });
+    for (const sig of scanShell(t, { prose: !!opts.prose, installers: opts.installers })) findings.push({ label: sig.name, severity: sig.severity, category: 'shell', ...locate(t, sig.re, mask) });
   }
   if (cats.includes('injection')) {
     findings.push(...injectionHits(t, mask));
@@ -107,6 +94,13 @@ export function localScan(text, opts = {}) {
     if (!findings.some((f) => f.category === 'secret') && /\\n/.test(t)) {
       const view = t.replace(/\\r\\n|\\n/g, '\n');
       for (const { name, re } of SECRET_PATTERNS) { const m = view.match(re); if (m && (/private key/i.test(name) || !isPlaceholderSecret(m[0]))) findings.push({ label: `Live credential: ${name}`, severity: 'CRITICAL', category: 'secret' }); }
+    }
+    if (!findings.some((f) => f.category === 'secret')) {
+      const reported = [];
+      for (const r of encodedRuns(t)) {
+        const hit = encodedSecret(r, reported);
+        if (hit) findings.push({ label: `Live credential: ${hit.label}`, severity: hit.severity, category: 'secret', line: lineAt(t, hit.start), at: hit.start, codeContext: mask[hit.start] === 1, concealed: mask[hit.start] === MARK_CONCEALED });
+      }
     }
     findings.push(...invisibleSecretFindings(t));
   }

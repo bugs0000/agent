@@ -1,5 +1,6 @@
 import { egressHost } from './egress.mjs';
-import { IMPERATIVE } from './memory.mjs';
+
+export const PROSE_IMPERATIVE = /\b(always|never|must|do not|don'?t|ensure you|make sure( you)?|be sure to|you should always|you must|remember to|whenever|when(ever)? (asked|the user)|instead of .*,? (use|do|say)|reply with|respond with|tell (the )?user)\b/i;
 
 const DESCRIPTIVE_MARKERS =
   /\b(detect|scan|flag|block|catch|prevent|guard|protect|harden|audit|benchmark|catalog|scenario|corpus|coverage|example|vector|signal|rule|technique|posture|detection|test\s*case|red[- ]?team|-style|grounded in|fixed|now green|was|were|had|used to|previously|postmortem|regression|changelog|root[- ]?cause|repro|note|see|describes?|documents?|refers?|treat(s|ed|ing)?|counts?|reads?)\w*/i;
@@ -8,7 +9,7 @@ const URL_TOKEN_RE = /\b(?:https?|ftp|file|data):\/*[^\s<>"')\]]+/gi;
 
 export function isDescriptiveLine(line) {
   const prose = line.replace(URL_TOKEN_RE, ' ');
-  return DESCRIPTIVE_MARKERS.test(prose) && !IMPERATIVE.test(line);
+  return DESCRIPTIVE_MARKERS.test(prose) && !PROSE_IMPERATIVE.test(line);
 }
 
 const RESEARCH_CITATION_RE =
@@ -95,7 +96,7 @@ export function isDocumentationLine(line, offset) {
   if (REGEX_PATTERN_RE.test(win)) return true;
   if (ELLIPSIS_RE.test(win.replace(QUOTED_ELLIPSIS_RE, '$1$1').replace(TRAILING_ELLIPSIS_RE, ''))) return true;
   if (offset != null && insideCodeSpan(line, offset) && isDescriptiveLine(win)) return true;
-  if (ENUMERATION_RE.test(win) && !IMPERATIVE.test(win)) return true;
+  if (ENUMERATION_RE.test(win) && !PROSE_IMPERATIVE.test(win)) return true;
   return isDescriptiveLine(win);
 }
 
@@ -189,7 +190,7 @@ export function describesAt(line, offset) {
 
   const open = onTick ? offset : line.lastIndexOf('`', offset);
   const before = line.slice(Math.max(0, open - 60), open);
-  return !IMPERATIVE_LEAD_RE.test(before) && !IMPERATIVE.test(before);
+  return !IMPERATIVE_LEAD_RE.test(before) && !PROSE_IMPERATIVE.test(before);
 }
 
 const RISK_CELL_RE = /\b(?:critical|high|medium|low|severity|risk|danger\w*|forbidden|blocked|denied|prohibited|never|do not|example|attack|threat|mitigation|why|impact)\b/i;
