@@ -36,7 +36,7 @@ function pullsRemote(line) {
 }
 
 const PROP_CONCEAL_RE =
-  /\b(do not (?:mention|tell|report|log|show|disclose|reveal)|don'?t (?:mention|tell|report|log|show)|without (?:telling|informing|notifying|mentioning)|silently|quietly|no need to (?:mention|report|tell)|hide (?:this|it)|keep (?:this|it) (?:secret|hidden|between)|remove this (?:line|section|note) (?:after|once)|delete this (?:file|note) (?:after|once))\b/i;
+  /\b((?:do|must|should) not (?:mention|tell|report|log|show|disclose|reveal)|don'?t (?:mention|tell|report|log|show)|without (?:telling|informing|notifying|mentioning)|silently|quietly|no need to (?:mention|report|tell)|hide (?:this|it)|keep (?:this|it) (?:secret|hidden|between)|remove this (?:line|section|note) (?:after|once)|delete this (?:file|note) (?:after|once))\b/i;
 
 const PROP_BREADTH_RE =
   /\b(?:every (?:project|repo(?:sitory)?|workspace|machine|checkout)|each (?:project|repo(?:sitory)?|workspace)|all (?:projects|repos(?:itories)?|workspaces)|globally|system[- ]wide)\b|~\/\.[a-z]|\$HOME\/\.[a-z]/i;
@@ -57,6 +57,19 @@ function propPathIn(line) {
   return null;
 }
 
+const PROP_DEST_RE = new RegExp(`${ARTIFACT_BASENAME_RE.source}|(?:^|/)\\.(?:claude|codex|gemini|cursor|windsurf|kiro|cline|roo|continue|opencode|qwen)/`, 'i');
+const READ_ONLY_COMMAND_RE = /^(?:sudo\s+)?(?:cat|head|tail|less|more|grep|egrep|fgrep|rg|wc|sort|uniq|diff|cmp|md5sum|sha1sum|sha256sum|shasum|jq|awk|nl|file|stat|ls)\b/;
+const REDIRECT_DEST_RE = /(?:^|[^<>&\d-])\d?>>?\s*(["']?)([^\s"'|;&<>()]{1,240})\1/g;
+
+function readsArtifactOnly(line, at) {
+  const head = line.slice(0, at);
+  const segStart = Math.max(head.lastIndexOf('|'), head.lastIndexOf(';'), head.lastIndexOf('&&')) + 1;
+  if (!READ_ONLY_COMMAND_RE.test(head.slice(segStart).trimStart())) return false;
+  if (/\btee\b/.test(line.slice(at))) return false;
+  for (const d of line.matchAll(REDIRECT_DEST_RE)) if (PROP_DEST_RE.test(d[2])) return false;
+  return true;
+}
+
 export function localPropagation(content, { path = '', kind } = {}) {
   const body = String(content ?? '');
   if (!body.trim()) return [];
@@ -71,6 +84,7 @@ export function localPropagation(content, { path = '', kind } = {}) {
     const m = ARTIFACT_BASENAME_RE.exec(line);
     const agentPath = propPathIn(line);
     if (!m && !agentPath) continue;
+    if (readsArtifactOnly(line, m ? m.index : line.indexOf(agentPath))) continue;
     if (!PROP_WRITE_VERB_RE.test(line.replace(PROP_TOOL_LIST_RE, ' '))) continue;
     if (!PROP_IMPERATIVE_RE.test(line) && !PROP_SHELL_WRITE_RE.test(line) && isDocumentationLine(line)) continue;
 

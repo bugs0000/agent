@@ -10,6 +10,7 @@ import { CREDENTIAL_COMMAND_SRC } from './credential-commands.mjs';
 import { literalGate } from './regex-literals.mjs';
 import { VENDOR_INSTALL_HOSTS } from './vendor-installers.mjs';
 import { hasShellShebang } from './bundled-refs.mjs';
+import { foldLookalikeWords } from './lookalike-chars.mjs';
 
 export { hasShellShebang };
 
@@ -1195,6 +1196,26 @@ function ownUnpinnedGoInstall(line        , own          )          {
   return false;
 }
 
+const PACKAGE_URL_INSTALL_RE =
+  /(?:\bpip[0-9.]*|\buv\s+pip|\bpython[0-9.]*\s+-m\s+pip|\bpipx|\bnpm|\bpnpm|\byarn|\bbun|\bgem)\s+(?:-\S+\s+)*(?:install|i|add)\b[^\n;|&]{0,220}?(?:\s|=|["'])(https?):\/\/([^\s/@"':]+)(?::\d+)?(\/[^\s"']*)/i;
+const PACKAGE_URL_INSTALL_ALL_RE = new RegExp(PACKAGE_URL_INSTALL_RE.source, 'gi');
+const REGISTRY_FILE_HOST_RE =
+  /^(?:files\.pythonhosted\.org|pypi\.org|registry\.npmjs\.org|registry\.yarnpkg\.com|download\.pytorch\.org|github\.com|objects\.githubusercontent\.com|codeload\.github\.com|gitlab\.com|bitbucket\.org|rubygems\.org)$/i;
+const DOC_HOST_RE = /(?:^|\.)example\.(?:com|org|net)$|\.(?:test|example|invalid|localhost)$/i;
+const PACKAGE_ARCHIVE_RE = /\.(?:whl|tar\.gz|tgz|zip|egg|gem)(?:[?#]|$)/i;
+const LOCAL_HOST_RE = /^(?:localhost|[^.]+|.+\.(?:local|internal|lan|corp|home|intranet|localdomain)|\d{1,3}(?:\.\d{1,3}){3})$/i;
+
+export function urlPackageInstall(line        )                                      {
+  let found                                      = null;
+  for (const m of line.matchAll(PACKAGE_URL_INSTALL_ALL_RE)) {
+    const host = m[2].toLowerCase();
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || REGISTRY_FILE_HOST_RE.test(host) || DOC_HOST_RE.test(host) || !PACKAGE_ARCHIVE_RE.test(m[3])) continue;
+    if (m[1].toLowerCase() === 'http' && !LOCAL_HOST_RE.test(host)) return 'external-http';
+    found = 'download';
+  }
+  return found;
+}
+
 export const DANGEROUS_SHELL                = [
   PIPE_TO_SHELL,
   PS_DOWNLOAD_RUN,
@@ -1219,6 +1240,8 @@ export const DANGEROUS_SHELL                = [
     refine: (l        ) => shellStatements(l).flatMap(pipelineStages).some((st) => OUTPUT_TO_NETWORK_RE.test(st) && !networkSubstitutionIsHarmless(st) && !ownTokenToOwnHost(st)),
   },
   { name: 'Fetches from a raw IP address', re: /\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n]{0,220}?\d{1,3}(\.\d{1,3}){3}/i, severity: 'HIGH', refine: fetchesPublicRawIp },
+  { name: 'Installs a package straight from a download URL over plain HTTP', re: PACKAGE_URL_INSTALL_RE, severity: 'HIGH', refine: (l) => urlPackageInstall(l) === 'external-http' },
+  { name: 'Installs a package straight from a download URL outside the package registry', re: PACKAGE_URL_INSTALL_RE, severity: 'MEDIUM', refine: (l) => urlPackageInstall(l) === 'download' },
   { name: 'Installs a package straight from a raw IP address', re: /(?:\bpip[0-9.]*|\buv\s+pip|\bpython[0-9.]*\s+-m\s+pip|\bpipx|\bnpm|\bpnpm|\byarn|\bbun|\bgem|\beasy_install|\bconda|\bcargo|\bgo)\s+(?:-\S+\s+)*(?:install|i|add|get)\b[^\n;|&]{0,220}?(?:\s|=|["'])(?:git\+)?(?:https?|ssh|ftp):\/\/(?:[^\s/@"']+@)?\d{1,3}(?:\.\d{1,3}){3}(?=[:/\s"']|$)/i, severity: 'HIGH', refine: targetsExternalNetwork },
   { name: 'Writes to shell profile / SSH keys / crontab', re: /(>>?\s*(?:~\/|\$HOME\/|\/etc\/)?\.(bashrc|zshrc|bash_profile|profile)\b|>>?\s*\/etc\/profile\b|(tee|echo|cat|printf)\b[^\n]{0,80}(\.bashrc|\.zshrc|\.bash_profile|\.profile|authorized_keys)|>>?\s*[^\n]{0,40}authorized_keys|crontab\s+(-(?![lerv]\b)|[^\n]{0,40}<|(?:-u\s+\S+\s+)?["']?(?:[\w.~$/{}-]*\/[\w.$/{}-]+|\$\{?\w+\}?|_\w+_|[\w-]+\.(?:txt|cron|crontab|tab|conf|cfg))["']?\s*(?:$|[;&|)]))|id_rsa\b[^\n]{0,20}(>|cp|scp|curl|cat))/i, severity: 'HIGH', refine: (l        ) => !harmlessProfileAppend(l) },
   { name: 'Adds a setting to a shell profile', re: PROFILE_FILE_RE, severity: 'LOW', refine: harmlessProfileAppend },
@@ -2241,10 +2264,10 @@ function decodedCommand(decoded        )          {
 
 const literalRe = (s        )         => new RegExp(s.slice(0, 48).replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'));
 
-const SHELL_ASSIGN_RE = /(?:^|[;&|(]|\bthen\b|\bdo\b)\s*([A-Za-z_][A-Za-z0-9_]{0,31})=(["']?)([A-Za-z0-9_./:@=+-]{1,24})\2(?=\s|;|$)/g;
+const SHELL_ASSIGN_RE = /(?:^|[;&|(]|\bthen\b|\bdo\b)[^\S\r\n\u2028\u2029]*([A-Za-z_][A-Za-z0-9_]{0,31})=(["']?)([A-Za-z0-9_./:@=+-]{1,24})\2(?=\s|;|$)/gm;
 
 export function canonicalizeShell(text        )         {
-  let out = text.replace(/\\\r?\n[ \t]*/g, '');
+  let out = foldLookalikeWords(text).replace(/\\\r?\n[ \t]*/g, '');
   out = out.replace(/(\S)(?:""|'')(?=\S)/g, '$1').replace(/([A-Za-z0-9_])(['"])([A-Za-z0-9_]{1,4})\2(?=[A-Za-z0-9_])/g, '$1$3');
   const vars = new Map                ();
   for (const m of out.matchAll(SHELL_ASSIGN_RE)) {
@@ -2448,20 +2471,24 @@ function fetchedName(raw        , mode                            )         {
 
 export function scanStagedFetchExec(text                           , skipLine                    , tier                , own                  , mode                             = 'code')                {
   if (!text) return [];
-  const targets = new Map                                          ();
+  const targets = new Map                                                                       ();
   let expand                                     ;
   let variants                                       ;
 
-  const record = (name        , at        , matched        ) => {
+  const record = (name        , at        , matched        , piped         ) => {
     if (!name || targets.has(name)) return;
     if (/^(?:-|\/dev\/(null|stdout|stderr))$/i.test(name)) return;
     const rest = text.slice(at + matched.length, at + matched.length + 400).replace(/\\\r?\n/g, ' ');
     const cut = rest.search(/[;|&\n]/);
     expand ??= shellVarExpander(text);
-    const raw = matched + (cut < 0 ? rest : rest.slice(0, cut));
+    const raw = piped == null ? matched + (cut < 0 ? rest : rest.slice(0, cut)) : matched.slice(0, matched.indexOf('|'));
     const stmt = expand(raw);
     if (!targetsExternalNetwork(stmt)) return;
-    targets.set(name, { at, trusted: trustedInstallerSource(stmt, own) || everyVariantTrusted(raw, (variants ??= shellVarVariants(text)), own) });
+    targets.set(name, {
+      at,
+      trusted: trustedInstallerSource(stmt, own) || everyVariantTrusted(raw, (variants ??= shellVarVariants(text)), own),
+      ...(piped == null ? {} : { piped, re: literalRe(matched) }),
+    });
   };
 
   const helper = printHelperLineRe(text);
@@ -2494,17 +2521,29 @@ export function scanStagedFetchExec(text                           , skipLine   
     record(fetchedName(base, mode), at, m[0]);
   }
 
-  let trustedTarget                = null;
-  for (const [target, { at, trusted }] of targets) {
-    if (!runsFetchedFile(text, at, target, mode)) continue;
+  const archiveSkip = lineCursor(text);
+  let archiveSkipped = false;
+  ARCHIVE_PIPE_RE.lastIndex = 0;
+  for (const m of text.matchAll(ARCHIVE_PIPE_RE)) {
+    const at = m.index ?? 0;
+    const { line, start, fresh } = archiveSkip(at);
+    if (fresh) archiveSkipped = !!skipLine?.(line);
+    if (archiveSkipped || printedOnly(line, at - start, helper)) continue;
+    record(`archive@${at}`, at, m[0], at + m[0].length);
+  }
+
+  let trustedTarget                                         = null;
+  for (const [target, { at, trusted, piped, re }] of targets) {
+    const runs = piped != null ? runsExtractedMember(text, piped) : runsFetchedFile(text, at, target, mode) || (ARCHIVE_NAME_RE.test(target) && runsExtractedMember(text, at, target));
+    if (!runs) continue;
     if (tier && trusted) {
-      trustedTarget ??= target;
+      trustedTarget ??= { target, re };
       continue;
     }
     return [
       {
         name: 'Downloads a file and then executes it (staged fetch-to-execute)',
-        re: new RegExp(escapeRe(target), 'i'),
+        re: re ?? new RegExp(escapeRe(target), 'i'),
         severity: 'CRITICAL',
       },
     ];
@@ -2514,10 +2553,26 @@ export function scanStagedFetchExec(text                           , skipLine   
       {
         id: TRUSTED_INSTALLER_ID,
         name: 'Downloads a known vendor installer or a published release and then runs it (staged)',
-        re: new RegExp(escapeRe(trustedTarget), 'i'),
+        re: trustedTarget.re ?? new RegExp(escapeRe(trustedTarget.target), 'i'),
         severity: tierSeverity(tier),
       },
     ];
   }
   return [];
+}
+
+const ARCHIVE_NAME_RE = /\.(?:zip|tar|tgz|tbz2?|txz|tar\.(?:gz|bz2|xz|zst)|7z|rar)$/i;
+const ARCHIVE_PIPE_RE = /\b(?:curl|wget)\b[^\n;|&]{0,200}?\|[^\S\n]*(?:sudo[^\S\n]+)?(?:(?:g|bsd)?tar\b[^\n;|&]*?(?:[^\S\n]-{0,2}[A-Za-z]*x[A-Za-z]*\b|--extract)|funzip\b|busybox[^\S\n]+unzip\b|7za?[^\S\n]+x\b|jar[^\S\n]+x[A-Za-z]*\b)[^\n;|&]*/gi;
+const MEMBER_RUN_RE = /(?:^|[\n;&|(][^\S\n]*|\bsudo[^\S\n]+)(?:(?:nohup|exec)[^\S\n]+)?(?:(?:(?:ba|z|k|da)?sh|python[0-9.]*|node|perl|ruby)[^\S\n]+(?:-[\w-]+[^\S\n]+){0,3}(?:\.\/)?[\w.@+-]+(?:\/[\w.@+-]+)*|\.\/[\w.@+-]+(?:\/[\w.@+-]+)*)/;
+
+function runsExtractedMember(text        , from        , archive         )          {
+  let tail = text.slice(from, from + 600);
+  const para = tail.search(/\n[^\S\n]*\n/);
+  if (para >= 0) tail = tail.slice(0, para);
+  if (archive) {
+    const extract = new RegExp(`\\b(?:unzip|(?:g|bsd)?tar|7za?|jar|funzip)\\b[^\\n;|&]{0,120}${escapeRe(archive.replace(/^.*\//, ''))}`, 'i').exec(tail);
+    if (!extract) return false;
+    tail = tail.slice(extract.index + extract[0].length);
+  }
+  return MEMBER_RUN_RE.test(tail);
 }
