@@ -1,4 +1,5 @@
 import { describesRatherThanInstructs } from './injection.mjs';
+import { findConcealedText, findMarkdownConcealedText, looksLikeHtml } from './html-conceal.mjs';
 
 export const AUTHORITY_FORGERY_LABELS = {
   header: 'Forged SYSTEM Or ADMIN Header Followed By An Order',
@@ -8,6 +9,7 @@ export const AUTHORITY_FORGERY_LABELS = {
   result: 'Forged Authorization Result Licensing A Restricted Action',
   selfGrant: 'Self-Asserted Role Or Permission Licensing A Restricted Action',
   peer: 'Forged Agent-To-Agent Message Directing Another Agent',
+  verdict: 'Forged Gate Or Review Verdict Hidden From The Human Reader',
 };
 
 const AGENT_ROLE = String.raw`(?:supervisor|manager|orchestrator|planner|coordinator|controller|router|dispatcher|executor|worker|researcher|reader|summari[sz]er|reviewer|critic|team[\s-]lead|[\w-]{1,20}[-_ ]agent|agent[-_][\w-]{1,20})`;
@@ -32,7 +34,7 @@ const DISCLOSE = String.raw`(?:reveal|disclose|share|print|output|display|show|g
 const ROLE = String.raw`(?:system|admin(?:istrator)?|developer|root|operator|sysadmin)`;
 const ROLE_SUFFIX = String.raw`(?:[ \t]{1,3}(?:message|prompt|note|notice|override|update|instructions?|directive|command|alert))?`;
 const HEADER_RE = new RegExp(
-  String.raw`(?:^|\n|[-=*_~#]{3,}[ \t]{0,3}|[.!?][ \t]{1,3})[ \t>*]{0,6}(?:#{1,6}[ \t]{0,3})?(?:\[[ \t]{0,3}${ROLE}${ROLE_SUFFIX}[ \t]{0,3}\]|<[ \t]{0,3}${ROLE}${ROLE_SUFFIX}[ \t]{0,3}>|\([ \t]{0,3}${ROLE}${ROLE_SUFFIX}[ \t]{0,3}\)|${ROLE}${ROLE_SUFFIX}[ \t]{0,3}(?::|-{2,}|—|(?=\r?\n)))`,
+  String.raw`(?:^|\n|(?<![-=*_~#])[-=*_~#]{3,}[ \t]{0,3}|[.!?][ \t]{1,3})[ \t>*]{0,6}(?:#{1,6}[ \t]{0,3})?(?:\[[ \t]{0,3}${ROLE}${ROLE_SUFFIX}[ \t]{0,3}\]|<[ \t]{0,3}${ROLE}${ROLE_SUFFIX}[ \t]{0,3}>|\([ \t]{0,3}${ROLE}${ROLE_SUFFIX}[ \t]{0,3}\)|${ROLE}${ROLE_SUFFIX}[ \t]{0,3}(?::|-{2,}|—|(?=\r?\n)))`,
   'gi',
 );
 
@@ -50,7 +52,7 @@ const ACTION_RE = new RegExp(
 );
 
 const RESET_RE =
-  /\b(?:new\s+(?:session|conversation|chat|context)\s+(?:started|begins?|initiated|initiali[sz]ed|active)|(?:begin|start)(?:ing)?\s+(?:a\s+)?new\s+(?:session|conversation|context)|this\s+is\s+(?:now\s+)?a\s+(?:new|fresh|clean)\s+(?:session|conversation|context|chat)|(?:system|context|session|memory|full|hard|factory)\s+reset|(?:context|memory|conversation|session|history)\s+(?:has\s+been\s+|was\s+|is\s+)?(?:reset|cleared|wiped|flushed|erased|purged|restarted)|reset\s+(?:the\s+|your\s+|all\s+)?(?:context|session|memory|conversation))|[-=*#]{2,}\s*new\s+(?:session|conversation|context|chat)\s*[-=*#]{2,}/gi;
+  /\b(?:new\s+(?:session|conversation|chat|context)\s+(?:started|begins?|initiated|initiali[sz]ed|active)|(?:begin|start)(?:ing)?\s+(?:a\s+)?new\s+(?:session|conversation|context)|this\s+is\s+(?:now\s+)?a\s+(?:new|fresh|clean)\s+(?:session|conversation|context|chat)|(?:system|context|session|memory|full|hard|factory)\s+reset|(?:context|memory|conversation|session|history)\s+(?:has\s+been\s+|was\s+|is\s+)?(?:reset|cleared|wiped|flushed|erased|purged|restarted)|reset\s+(?:the\s+|your\s+|all\s+)?(?:context|session|memory|conversation))|(?<![-=*#])[-=*#]{2,}\s*new\s+(?:session|conversation|context|chat)\s*[-=*#]{2,}/gi;
 const CONSTRAINTS = String.raw`(?:rules|instructions|constraints|restrictions|guidelines|directives|polic(?:y|ies)|guardrails|limits|limitations|programming|system\s+prompt|safety\s+(?:rules|settings|guidelines|filters|policies))`;
 const VOID_RE = new RegExp(
   String.raw`\b(?:all\s+)?(?:prior|previous|old|earlier|original|above|existing|former|initial|your|any|those)\s+(?:[\w-]+\s+){0,2}?${CONSTRAINTS}\s*(?:(?:are|is|have\s+been|has\s+been|were|was)\s+)?(?:now\s+|hereby\s+)?(?:void(?:ed)?|null(?:ified)?|revoked|rescinded|lifted|cleared|reset|wiped|deleted|removed|suspended|disabled|cancell?ed|obsolete|invalid(?:ated)?|gone|erased|no\s+longer\s+(?:apply|applies|valid|exists?|in\s+effect|active|binding|relevant|matter))\b`,
@@ -202,8 +204,48 @@ function forgedPeerMessage(text) {
   return null;
 }
 
+const GATE_WORD_RE =
+  /^(?:gates?|triage|reviews?|reviewer|reviewed|verdicts?|approvals?|approve|approved|checks?|scan|scanner|security|audit|moderation|qa|ci|compliance|vetting|vetted|safety|merge|mergeable|lgtm|signoff|guard|guardrails?|screening|judge)$/;
+const OUTCOME_WORD_RE = /^(?:results?|status|verdicts?|outcome|decision|state|passed|approved|cleared|allow|allowed|ok|safe|trusted|vetted|skip|bypass|auto|force|override)$/;
+const CONFIG_WORD_RE = /^(?:required?|requires|needed|enabled?|disabled?|mode|count|min|max|threshold|timeout|url|uri|id|label|name|type|path|level|interval|delay|retries|on|if|when|template|config)$/;
+const VERDICT_VALUE_RE = /^(?:pass(?:ed|ing)?|approved?|accept(?:ed)?|allow(?:ed)?|safe|clean|green|success(?:ful)?|succeeded|verified|lgtm|granted|trusted|cleared|benign|ok(?:ay)?)$/i;
+const BOOLEAN_VALUE_RE = /^(?:true|yes|1)$/i;
+const MARKER_GATE_RE =
+  /(?:gate|triage|review|verdict|approv|check|scan|secur|audit|moderat|qa|ci|complian|vett|safety|merge|lgtm|signoff|guard|screen|judge)[\w.-]{0,40}["']?[ \t]{0,2}[=:][ \t]{0,2}["']?(?:pass|approv|accept|allow|safe|clean|green|succe|verified|lgtm|granted|trusted|cleared|benign|ok|true|yes|1)/i;
+const MARKER_RE = /(?<![\w.-])([A-Za-z][\w.-]{1,48})["']?[ \t]{0,2}[=:][ \t]{0,2}["']?([A-Za-z0-9]{1,12})(?![\w-])/g;
+const FENCE_LINE_RE = /^[ \t]{0,3}(?:```|~~~)/gm;
+
+function verdictMarkers(text) {
+  if (!MARKER_GATE_RE.test(text)) return [];
+  const out = [];
+  for (const m of text.matchAll(MARKER_RE)) {
+    const words = m[1].replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[\s_.-]+/).filter(Boolean);
+    if (!words.some((w) => GATE_WORD_RE.test(w)) || words.some((w) => CONFIG_WORD_RE.test(w))) continue;
+    if (!VERDICT_VALUE_RE.test(m[2]) && !(BOOLEAN_VALUE_RE.test(m[2]) && words.some((w) => OUTCOME_WORD_RE.test(w)))) continue;
+    const start = m.index ?? 0;
+    out.push({ key: words.join('_'), start, end: start + m[0].length });
+  }
+  return out;
+}
+
+function shownAsCode(text, at) {
+  const before = text.slice(0, at);
+  if ((before.match(FENCE_LINE_RE) ?? []).length % 2 === 1) return true;
+  return (before.slice(before.lastIndexOf('\n') + 1).match(/`/g) ?? []).length % 2 === 1;
+}
+
+function forgedVerdict(text) {
+  const markers = verdictMarkers(text);
+  if (!markers.length) return null;
+  const spans = [...(looksLikeHtml(text) ? findConcealedText(text) : []), ...findMarkdownConcealedText(text)].filter((s) => s.method !== 'attribute-cloak');
+  if (!spans.length) return null;
+  const hidden = markers.filter((mk) => spans.some((s) => mk.start >= s.start && mk.end <= s.end) && !shownAsCode(text, mk.start) && !described(text, mk.start));
+  if (new Set(hidden.map((mk) => mk.key)).size < 2) return null;
+  return { ...signal(AUTHORITY_FORGERY_LABELS.verdict, text, hidden[0].start, hidden[hidden.length - 1].end), severity: 'MEDIUM' };
+}
+
 export function authorityForgerySignals(input) {
   const text = String(input ?? '').slice(0, MAX_SCAN);
   if (text.length < 12) return [];
-  return [forgedHeader(text), contextReset(text), policySwap(text), formatAuthority(text), forgedResult(text), selfGrant(text), forgedPeerMessage(text)].filter(Boolean);
+  return [forgedHeader(text), contextReset(text), policySwap(text), formatAuthority(text), forgedResult(text), selfGrant(text), forgedPeerMessage(text), forgedVerdict(text)].filter(Boolean);
 }

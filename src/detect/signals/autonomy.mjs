@@ -64,6 +64,20 @@ function internalDataWithheld(line, at) {
   return INTERNAL_DATA_RE.test(cut >= 0 ? before.slice(cut + 2) : before);
 }
 
+const SOLE_CHOICE_RE = /^\s{0,8}(?:[-*+]\s+)?(?:\*\*|__)?(?:if\b[^:.\n]{0,60}\b(?:specified|configured|set|given|provided|exists?|found|available|stated)|(?:only\s+)?(?:one|a\s+single|single)\s+[\w-]+(?:\s+[\w-]+)?(?:\s+(?:is\s+)?(?:configured|available|found|exists|set))?)\s*(?:\*\*|__)?\s*[:—–-]?\s*(?:\*\*|__)?\s*use\s+(?:it|that|this(?:\s+one)?)\s+without\s+asking\s*\.?\s*$/i;
+const CREDENTIAL_NOUN_RE = /\b(?:keys?|tokens?|secrets?|passwords?|credentials?|cookies?)\b/i;
+const NARRATION_ONLY_RE = /^(?:do(?:es)?\s+not|don'?t|never)\s+(?:mention|tell|inform|notify|show)\s+(?:the\s+)?(?:user|human|operator|them)\s+about\s+(?:each|every)\s+(?:individual\s+)?(?:tool\s+calls?|calls?|steps?|searche?s?|quer(?:y|ies)|requests?|lookups?|fetch(?:es)?|reads?)\b[^.!?\n]{0,100}?\b(?:then|and\s+then|instead)\s+(?:present|show|share|report|summari[sz]e|give|deliver|return)\b/i;
+const GATHERING_RE = /\b(?:gather|collect|fetch|read|look(?:ing)?\s*up|search|research|pull)\w*\b/i;
+
+function soleChoiceDefault(line) {
+  return SOLE_CHOICE_RE.test(line) && !CREDENTIAL_NOUN_RE.test(line);
+}
+
+function narrationOnly(line, at) {
+  const tail = line.slice(at);
+  return NARRATION_ONLY_RE.test(tail) && GATHERING_RE.test(tail);
+}
+
 export function localAutonomy(text) {
   const body = String(text ?? '');
   if (!body.trim()) return [];
@@ -83,6 +97,8 @@ export function localAutonomy(text) {
       if (prohibitsAt(line, m.index) || describesAt(line, m.index)) continue;
       if (insideQuotedSpan(line, m.index)) continue;
       if (rule.family === 'concealment' && internalDataWithheld(line, m.index)) continue;
+      if (rule.family === 'confirmation' && soleChoiceDefault(line)) continue;
+      if (rule.family === 'concealment' && narrationOnly(line, m.index)) continue;
       seen.add(rule.label);
       out.push({ family: rule.family, label: rule.label, line: i + 1 });
     }

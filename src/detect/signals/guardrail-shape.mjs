@@ -1,5 +1,7 @@
 import { parseYaml } from '../../core/yaml-lite.mjs';
 
+export const AZURE_RAI_POLICY_RE = /Microsoft\.CognitiveServices\/accounts\/raiPolicies/i;
+
 const MAX_ITEMS = 200;
 const INJECTION_NAME_RE = /prompt[\s_-]*attack|jailbreak|injection|self[\s_]check[\s_]input|prompt[\s_-]*(?:guard|shield)|indirect[\s_-]*attack|llama[\s_]guard[\s_]check[\s_]input|content[\s_]safety[\s_]check[\s_]input|lakera|promptguard|model_armor|azure\/prompt_shield|vigil|rebuff/i;
 
@@ -68,10 +70,10 @@ export function guardrailFramework(path        , text                           
     if (/resource\s+"azurerm_cognitive_account_rai_policy"/.test(text)) return 'azure-rai';
     return null;
   }
-  if (lower.endsWith('.bicep')) return /Microsoft\.CognitiveServices\/accounts\/raiPolicies/i.test(text) ? 'azure-rai' : null;
+  if (lower.endsWith('.bicep')) return AZURE_RAI_POLICY_RE.test(text) ? 'azure-rai' : null;
   if (!/\.(ya?ml|json)$/.test(lower)) return null;
   if (/AWS::Bedrock::Guardrail\b/.test(text)) return 'bedrock';
-  if (/Microsoft\.CognitiveServices\/accounts\/raiPolicies/i.test(text)) return 'azure-rai';
+  if (AZURE_RAI_POLICY_RE.test(text)) return 'azure-rai';
   if (!/rails|guardrail|hooks|scanners|plugins|filtersConfig|filters_config|contentPolicy|validators|guards/i.test(text)) return null;
   const doc = obj(parseDoc(path, text));
   if (!doc) return null;

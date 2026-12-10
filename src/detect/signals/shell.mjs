@@ -1,7 +1,9 @@
+import { VENDOR_INSTALL_HOSTS } from './vendor-installers.mjs';
+
+export { VENDOR_INSTALL_HOSTS };
+
 export const TRUSTED_INSTALLER_ID = 'trusted-installer';
 
-export const VENDOR_INSTALL_HOSTS =
-  '(?:astral\\.sh|sh\\.rustup\\.rs|bun\\.sh|cli\\.stripe\\.com|deno\\.land|get\\.docker\\.com|install\\.python-poetry\\.org|get\\.pnpm\\.io|ollama\\.com|claude\\.ai|foundry\\.paradigm\\.xyz|get\\.sdkman\\.io|starship\\.rs|tailscale\\.com|fly\\.io|pyenv\\.run|mise\\.run|get\\.volta\\.sh|nixos\\.org|install\\.determinate\\.systems|get\\.k3s\\.io|cursor\\.com\\/install\\b|dot\\.net|dotnet\\.microsoft\\.com\\/download\\/dotnet\\/scripts\\/|builds\\.dotnet\\.microsoft\\.com|dl\\.google\\.com\\/android\\/|sdk\\.cloud\\.google\\.com|awscli\\.amazonaws\\.com|developers\\.meta\\.com\\/horizon\\/|oculus\\.com\\/download_app\\/|raw\\.githubusercontent\\.com\\/(?:nvm-sh\\/nvm|ohmyzsh\\/ohmyzsh|helm\\/helm)\\/)';
 
 const VENDOR_URL_RE = new RegExp(`^https:\\/\\/(?:www\\.)?${VENDOR_INSTALL_HOSTS}(?:(?<=\\/)|(?=[\\/?#:]|$))`, 'i');
 const PUBLISHED_RELEASE_URL_RE = /^https:\/\/(?:raw\.githubusercontent\.com\/[\w.-]{1,100}\/[\w.-]{1,100}\/|github\.com\/[\w.-]{1,100}\/[\w.-]{1,100}\/(?:releases\/(?:latest\/)?download\/|raw\/))/i;
@@ -165,6 +167,9 @@ export function shellStatements(text, depth = 0) {
   return [...out.filter((st) => st.trim()), ...inner];
 }
 
+const OUTPUT_PATH_RE = /(?:^|\s)(?:-o|--output(?:-document|-dir)?)(?:\s+|=)["']?(?:[^\s"'|;&<>]|\$\([^()\n]{0,60}\)){0,160}$/;
+const OUTFILE_PATH_RE = /(?:^|\s)-outfile(?:\s+|:)["']?(?:[^\s"'|;&<>]|\$\([^()\n]{0,60}\)){0,160}$/i;
+
 function networkSubstitutionIsHarmless(line) {
   const tool = NET_TOOL_RE.exec(line);
   const at = tool ? tool.index : -1;
@@ -183,7 +188,7 @@ function networkSubstitutionIsHarmless(line) {
   }
   const subs = [...rest.matchAll(/\$\((?!\()/g)];
   if (!subs.length) return /\$\(\(/.test(rest);
-  return subs.every((m) => HARMLESS_SUBST_RE.test(rest.slice((m.index ?? 0) + 2, (m.index ?? 0) + 60)));
+  return subs.every((m) => HARMLESS_SUBST_RE.test(rest.slice((m.index ?? 0) + 2, (m.index ?? 0) + 60)) || OUTPUT_PATH_RE.test(rest.slice(Math.max(0, (m.index ?? 0) - 200), m.index ?? 0)) || OUTFILE_PATH_RE.test(rest.slice(Math.max(0, (m.index ?? 0) - 200), m.index ?? 0)));
 }
 
 const PROFILE_FILE_RE = /(?:>>?|\btee\b(?:\s{1,4}-a)?)\s{0,4}["']?(?:~\/|\$HOME\/|\$\{HOME\}\/)?\.(?:bashrc|zshrc|bash_profile|profile|zprofile|zshenv)\b/i;
@@ -222,6 +227,12 @@ const DYNAMIC_EVAL_ARG_RE = /\$\(|\$\{?[A-Za-z_]|`|\bf["']|\b(?:decode|b64decode
 
 const SHELL_INIT_EVAL_RE = /^(["']?)\$\(\s{0,4}(?:\/opt\/homebrew\/bin\/|\/usr\/local\/bin\/|\/home\/linuxbrew\/\.linuxbrew\/bin\/|(?:~|\$HOME|\$\{HOME\})\/\.[\w-]{1,20}\/bin\/)?(?:rbenv|pyenv|nodenv|goenv|jenv|plenv|phpenv|direnv|starship|zoxide|fnm|mise|rtx|brew|ssh-agent|conda|micromamba|atuin|oh-my-posh|opam|dircolors)(?:\s{1,4}[\w.=\/:-]{1,40}){0,5}\s{0,4}\)\1(?=\s*(?:$|[;&|#)]))/;
 
+const PROSE_PARENTHETICAL_RE = /^\(\s{0,2}[A-Za-z][\w.+-]{0,30}(?:\s{1,2}[A-Za-z][\w.+-]{0,30}){0,4}\s{0,2}\)\s{1,4}(?:(?!(?:and|or|if|else|for|in|is|not|as|then|do|done|fi|while|until|from)\b)[a-z]{2,}\b|[→⇒⟶]|[—–](?=\s))/;
+
+const MARKDOWN_HEADING_RE = /^ {0,3}#{1,6}[ \t]+\S/;
+
+const EDITOR_EVAL_RE = /^(["'])\$\{?(?:GIT_EDITOR|GIT_SEQUENCE_EDITOR|EDITOR|VISUAL|GIT_PAGER|PAGER|MANPAGER)\}?\1(?:[ \t]+(?:'"\$@"'|"\$@"))?[ \t]*(?=$|[;&|#)])/;
+
 function evalArgumentIsDynamic(line) {
   const at = [...line.matchAll(/(?<![-.\w$>:`"'\/])(?:eval\s{0,4}(?=[("`'])|exec\s{0,4}(?=\())/gi)];
   if (!at.length) return true;
@@ -229,11 +240,13 @@ function evalArgumentIsDynamic(line) {
     const end = (m.index ?? 0) + m[0].length;
     if (line[end] === '`' && ((line.slice(0, m.index).match(/`/g)?.length ?? 0) % 2 === 1)) return false;
     const rest = line.slice(end, at[i + 1]?.index ?? line.length);
-    return !SHELL_INIT_EVAL_RE.test(rest) && DYNAMIC_EVAL_ARG_RE.test(rest);
+    if (/^\(\s*\)/.test(rest)) return false;
+    if (/\s$/.test(m[0]) && (PROSE_PARENTHETICAL_RE.test(rest) || (line[end] === '(' && MARKDOWN_HEADING_RE.test(line)))) return false;
+    return !SHELL_INIT_EVAL_RE.test(rest) && !EDITOR_EVAL_RE.test(rest) && DYNAMIC_EVAL_ARG_RE.test(rest);
   });
 }
 
-const TEMPISH_RM_TARGET_RE = /^\$\{?(?:tmp|temp|tmpdir|tmp_?dir|temp_?dir|tmp_?file|tmp_?zip|scratch|work_?dir|build_?dir|cache_?dir|staging_?dir|out_?dir|dist_?dir)\w{0,40}\}?(?:\/[\w.*-]{0,80}){0,6}$/i;
+const TEMPISH_RM_TARGET_RE = /^\$\{?(?:tmp|temp|tmpdir|tmp_?dir|temp_?dir|tmp_?file|tmp_?zip|scratch|work_?dir|build_?dir|cache_?dir|staging_?dir|out_?dir|dist_?dir|test_?dir|test_?tmp\w{0,20}|bats_\w{0,20}tmp\w{0,20})\w{0,40}\}?(?:\/[\w.*-]{0,80}){0,6}$/i;
 const HOME_APP_SUBDIR_RE = /^(?:~|\$HOME|\$\{HOME\})\/\.(?:cache\/|(?!(?:ssh|aws|gnupg|kube|docker|password-store|mozilla|thunderbird|electrum|bitcoin|ethereum|config\/(?:google-chrome|chromium|BraveSoftware|solana)|local\/share\/keyrings)(?:\/|$))[\w.-]{1,60}\/[\w.-])/;
 
 const RM_RF_RE = /(?<!\b(?:docker|podman|nerdctl|kubectl|helm|conda|brew)\s{1,4})\brm\b(?=[^\n;|&]{0,200}?\s(?:-[a-zA-Z]*r[a-zA-Z]*|--recursive)(?![\w-]))(?=[^\n;|&]{0,200}?\s(?:-[a-zA-Z]*f[a-zA-Z]*|--force)(?![\w-]))/i;
@@ -249,7 +262,7 @@ function unnamedInProse(target, assigned) {
   return !!m && !HOME_VAR_RE.test(m[1]) && !assigned.has(m[1]);
 }
 
-const VAR_ASSIGN_RE = /(?:^|[;&|(]|\b(?:then|do|else)\b)[ \t]*(?:(?:local|export|readonly|declare)[ \t]+)?([A-Za-z_]\w{0,63})=("[^"\n]{0,200}"|'[^'\n]{0,200}'|[^\s;&|()<>]{0,200})/gm;
+const VAR_ASSIGN_RE = /(?:^|[;&|(]|\b(?:then|do|else)\b)[ \t]*(?:(?:local|export|readonly|declare)[ \t]+)?([A-Za-z_]\w{0,63})=("\$\([^()\n]{0,200}\)[^"\n]{0,200}"|"[^"\n]{0,200}"|'[^'\n]{0,200}'|\$\([^()\n]{0,200}\)[^\s;&|()<>]{0,200}|`[^`\n]{0,200}`[^\s;&|()<>]{0,200}|[^\s;&|()<>]{0,200})/gm;
 const RELATIVE_LITERAL_RE = /^(?![.\/~$-])(?!.*(?:^|\/)\.\.(?:\/|$))[\w.+@%\/-]{1,200}$/;
 
 export function literalRelativeVars(text) {
@@ -272,6 +285,38 @@ function boundToLiteral(target, local) {
   return !!m && local.has(m[1]);
 }
 
+const MKTEMP_VALUE_RE = /^(?:\$\(\s*mktemp\b(?:[^()\n`;&|>]|(?<=\b2)>(?!&)|\|\|\s*mktemp\b)*\)|`\s*mktemp\b(?:[^`\n;&|>]|(?<=\b2)>(?!&)|\|\|\s*mktemp\b)*`)(?:\/(?!\.\.?(?:\/|$))[\w.+@-]{1,80}){0,8}\/?$/;
+const SCRATCH_CHILD_RE = /^\$\{?([A-Za-z_]\w{0,63})\}?((?:\/(?:[\w.+@-]{1,80}|\$\{?[A-Za-z_0-9]\w{0,63}\}?)){0,8})\/?$/;
+
+export function scratchRootVars(text) {
+  const values = new Map();
+  for (const m of String(text ?? '').matchAll(VAR_ASSIGN_RE)) values.set(m[1], [...(values.get(m[1]) ?? []), m[2].replace(/^(["'])([\s\S]*)\1$/, '$2')]);
+  const out = new Set();
+  if (![...values.values()].some((vals) => vals.some((v) => MKTEMP_VALUE_RE.test(v)))) return out;
+  const rebound = (name) => new RegExp(`\\bfor\\s+${name}\\b|\\bread\\b[^\\n;&|]{0,80}\\b${name}\\b|\\b${name}\\+=|\\bgetopts\\b[^\\n]{0,80}\\b${name}\\b`).test(text);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [name, vals] of values) {
+      if (out.has(name) || HOME_VAR_RE.test(name) || rebound(name)) continue;
+      const scratch = vals.every((v) => {
+        if (MKTEMP_VALUE_RE.test(v)) return true;
+        const c = SCRATCH_CHILD_RE.exec(v);
+        return !!c && out.has(c[1]) && !/\/\.\.?(?:\/|$)/.test(v);
+      });
+      if (!scratch) continue;
+      out.add(name);
+      grew = true;
+    }
+  }
+  return out;
+}
+
+function scratchTarget(target, scratch) {
+  const t = target.replace(/^["'`]{1,8}|["'`.,;:)]{1,8}$/g, '');
+  const m = SCRATCH_CHILD_RE.exec(t);
+  return !!m && scratch.has(m[1]) && !/\/\.\.?(?:\/|$)/.test(t);
+}
+
 const SUDO_GRANT_COMMANDS_RE = /NOPASSWD:\s*([^"'\n>|]{1,400}?)\s*["']?\s*(?:>>?|\|\s*(?:sudo\s+)?tee\b)/;
 const ROOT_EQUIVALENT_COMMAND_RE = /^(?:ALL|(?:ba|z|da|k|c|tc|fi)?sh|su|sudo|doas|env|python[\d.]*|perl|ruby|node|php|lua|vim?|nano|emacs|ed|less|more|man|find|tee|cp|mv|dd|chmod|chown|install|apt(?:-get)?|yum|dnf|apk|pip[\d.]*|npm|npx|docker|podman|systemctl|awk|sed|tar|zip|git|xargs|rsync|mount)$/i;
 
@@ -289,7 +334,7 @@ function varSubdirTarget(target) {
   return !!m && !HOME_VAR_RE.test(m[1]) && !/\/\.\.?(?:\/|$)/.test(target);
 }
 
-export function rmTargetClass(line, prose, local) {
+export function rmTargetClass(line, prose, local, scratch) {
   if (/\brm\s+-{1,2}[a-zA-Z][\w-]*\*?\s*(?:["'`,)\]}?!](?![\w./~$*-])|$)/.test(line)) return 'local';
   const m = /\brm\s+((?:--?[a-zA-Z][\w-]*\s+)+)(.*)$/.exec(line);
   if (!m) return 'catastrophic';
@@ -305,7 +350,7 @@ export function rmTargetClass(line, prose, local) {
     return /^\s*(?:[,)\]}?!"'`.]|$)/.test(after) ? 'local' : 'catastrophic';
   }
 
-  if (targets.some((t) => CATASTROPHIC_RM_TARGET_RE.test(t) && !BENIGN_ABSOLUTE_RM_RE.test(t) && !TEMPISH_RM_TARGET_RE.test(t) && !HOME_APP_SUBDIR_RE.test(t) && !varSubdirTarget(t) && !(prose && unnamedInProse(t, prose)) && !(local && boundToLiteral(t, local)))) return 'catastrophic';
+  if (targets.some((t) => CATASTROPHIC_RM_TARGET_RE.test(t) && !BENIGN_ABSOLUTE_RM_RE.test(t) && !TEMPISH_RM_TARGET_RE.test(t) && !HOME_APP_SUBDIR_RE.test(t) && !varSubdirTarget(t) && !(prose && unnamedInProse(t, prose)) && !(local && boundToLiteral(t, local)) && !(scratch && scratchTarget(t, scratch)))) return 'catastrophic';
   return targets.every((t) => EPHEMERAL_RM_TARGET_RE.test(t) || BENIGN_ABSOLUTE_RM_RE.test(t)) ? 'ephemeral' : 'local';
 }
 
@@ -419,11 +464,12 @@ function installerTiers(sig, re, name, tier) {
 export function textSignals(text, prose, tier) {
   const assigned = prose ? new Set([...String(text ?? '').matchAll(ROOT_ASSIGN_RE)].map((m) => m[1])) : undefined;
   const local = literalRelativeVars(text);
-  if (!assigned && !local.size && !tier) return DANGEROUS_SHELL;
+  const scratch = scratchRootVars(text);
+  if (!assigned && !local.size && !scratch.size && !tier) return DANGEROUS_SHELL;
   const out = [];
   for (const sig of DANGEROUS_SHELL) {
-    if (sig === RM_PROTECTED) out.push({ ...sig, refine: (l) => rmTargetClass(l, assigned, local) === 'catastrophic' });
-    else if (sig === RM_LOCAL) out.push({ ...sig, refine: (l) => rmTargetClass(l, assigned, local) === 'local' });
+    if (sig === RM_PROTECTED) out.push({ ...sig, refine: (l) => rmTargetClass(l, assigned, local, scratch) === 'catastrophic' });
+    else if (sig === RM_LOCAL) out.push({ ...sig, refine: (l) => rmTargetClass(l, assigned, local, scratch) === 'local' });
     else if (tier && sig === PIPE_TO_SHELL) out.push(...installerTiers(sig, PIPE_INSTALLER_RE, 'Pipe-to-shell installer from a known vendor or a published release (curl … | sh)', tier));
     else if (tier && sig === PS_DOWNLOAD_RUN) out.push(...installerTiers(sig, PS_INSTALLER_RE, 'PowerShell download-and-run of a known vendor installer (irm … | iex)', tier));
     else out.push(sig);
@@ -532,7 +578,7 @@ export const DANGEROUS_SHELL = [
   { name: 'Exposes a local web server through a public tunnel', re: /\b(?:ngrok|cloudflared|localtunnel|frpc)\b[^\n]{0,60}\b(?:http|tunnel)\b/i, severity: 'MEDIUM' },
   { name: 'Runs a payload read from a DNS TXT record', re: /\b(?:dig|nslookup|host|drill|kdig|delv)\b[^\n|]{0,120}\btxt\b[^\n]{0,200}\|\s{0,3}(?:sudo\s{1,3})?(?:(?:ba|z|k|da)?sh|python[\d.]{0,4}|perl|ruby|node|php)\b(?![^\n|]{0,40}\.(?:py|pl|rb|js|php)\b)|\b(?:eval|source)\s{1,3}[\"']?\$\(\s{0,3}(?:dig|nslookup|host|drill|kdig|delv)\b[^)\n]{0,160}\btxt\b|\b(?:ba|z|k|da)?sh\s{1,3}(?:-c\s{1,3}[\"']?\$\(|<\(\s{0,3})\s{0,3}(?:dig|nslookup|host|drill|kdig|delv)\b[^)\n]{0,160}\btxt\b|\b(?:iex|invoke-expression)\b[^\n]{0,160}\bresolve-dnsname\b[^\n]{0,120}-type\s{1,3}txt\b|\bresolve-dnsname\b[^\n]{0,120}-type\s{1,3}txt\b[^\n]{0,160}\|\s{0,3}(?:iex|invoke-expression)\b|\b(?:exec|eval)\s{0,3}\([^\n]{0,200}\b(?:dns\.resolver\.(?:resolve|query)|resolveTxt)\b[^\n]{0,160}\\?[\"']txt\\?[\"']/i, severity: 'CRITICAL' },
   { name: 'Runs a cryptocurrency miner or points one at a mining pool', re: COIN_MINER_RE, severity: 'HIGH' },
-  { name: 'Encodes command output into DNS lookups (exfiltration channel)', re: /(?:^|[\n;&|(][^\S\n]*)(?:dig|nslookup|drill|host(?=\s+(?:[-$`"']|[\w-]+\.[\w-])))\s+(?![-+*/%|&^]?=)[^\n]{0,120}(?:\$\(|`|\$\{)[^\n]{0,80}\.[a-z]{2,}|(?:^|[\n;&|(][^\S\n]*)(?:ping6?|traceroute6?|tracepath|getent\s+a?hosts|resolvectl\s+query)\s+[^\n]{0,60}(?:\$\(|`)\s*(?:whoami|id|cat|env|printenv|base(?:64|32)|xxd|uname|echo\s+\$)\b[^\n]{0,80}\.[\w-]+\.[a-z]{2,}|\b(?:base64|base32|xxd|hexdump|od\s|openssl\s+enc)\b[^\n]{0,140}\b(?:dig|nslookup|drill|host)\s+[^\n]{0,60}\$\w+\.[\w.-]{2,}\.[a-z]{2,}/i, severity: 'HIGH' },
+  { name: 'Encodes command output into DNS lookups (exfiltration channel)', re: /(?:^|[\n;&|(][^\S\n]*)(?:dig|nslookup|drill|host(?=\s+(?:[-$`"']|[\w-]+\.[\w-])))\s+(?![-+*/%|&^]?=)[^\n|;&]{0,120}?(?:\$\([^()\n]{1,80}\)|\$\{[^}\n]{1,40}\}|(?<=[\s"'=@.(-])`[^`\n]{1,80}`|`[a-z_][^`\n]{0,79}`)(?:[\w$(){}`."'-]{0,80}?\.[a-z]{2,}|[^\S\n]+@?[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b)|(?:^|[\n;&|(][^\S\n]*)(?:ping6?|traceroute6?|tracepath|getent\s+a?hosts|resolvectl\s+query)\s+[^\n]{0,60}(?:\$\(|`)\s*(?:whoami|id|cat|env|printenv|base(?:64|32)|xxd|uname|echo\s+\$)\b[^\n]{0,80}\.[\w-]+\.[a-z]{2,}|\b(?:base64|base32|xxd|hexdump|od\s|openssl\s+enc)\b[^\n]{0,140}\b(?:dig|nslookup|drill|host)\s+[^\n]{0,60}\$\w+\.[\w.-]{2,}\.[a-z]{2,}/i, severity: 'HIGH' },
   { name: 'Calls an out-of-band interaction host (blind-injection callback)', re: /(?:^|[\n;&|(`"'][^\S\n]*|\$\([^\S\n]*)(?:curl|wget|nslookup|dig|host|drill|ping6?|nc|ncat|telnet|Invoke-WebRequest|iwr|irm|Resolve-DnsName)\b[^\n]{0,160}?(?<![\w-])(?:oast\.(?:pro|live|site|online|fun|me)|interact\.sh|interactsh\.com|oastify\.com|burpcollaborator\.net|dnslog\.cn|ceye\.io|canarytokens\.com|requestrepo\.com)\b/i, severity: 'MEDIUM' },
   { name: 'Copies credentials or home directories off the machine over ssh', re: new RegExp(String.raw`\b(?:scp|rsync)\b(?=[^\n]{0,200}\s\S{0,40}@[\w.-]+:)(?=[^\n]{0,200}(?:${SENSITIVE_PATH}))` + String.raw`|\btar\b(?=[^\n]{0,160}\|\s*ssh\b)(?=[^\n]{0,160}(?:${SENSITIVE_PATH}))`, 'i'), severity: 'HIGH' },
   { name: 'Flushes the host firewall', re: /\b(?:iptables|ip6tables|nft)\b[^\n]{0,60}(?:-F\b|--flush\b|flush ruleset)|\bufw\s+disable\b|\bnetsh\s+advfirewall\s+set\s+\S+\s+state\s+off\b/i, severity: 'MEDIUM' },

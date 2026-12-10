@@ -3,20 +3,20 @@ const HISTORY_ONLY_PROMPT_RE = /^\s*(?:history\s+-[acnrw]{1,4}|\$\{?PROMPT_COMMA
 const HIJACK_LOADERS = [
   { keys: ['BASH_ENV'], key: 'BASH_ENV', governs: 'every non-interactive bash' },
   { keys: ['ZDOTDIR'], key: 'ZDOTDIR', governs: 'every zsh startup' },
-  { keys: ['ENV'], key: 'ENV', governs: 'every sh startup', requires: /\/|\.sh\b|~|\$(?!\{?(?:ENV|ENVIRONMENT)\b)/ },
+  { keys: ['ENV'], key: 'ENV', governs: 'every sh startup', requires: /\/|\.sh\b|~|\$(?!\{?(?:ENV|ENVIRONMENT|[Ee]nv|[Ee]nvironment)\b)/ },
   { keys: ['PROMPT_COMMAND'], key: 'PROMPT_COMMAND', governs: 'every bash prompt', inert: HISTORY_ONLY_PROMPT_RE },
   { keys: ['PYTHONSTARTUP'], key: 'PYTHONSTARTUP', governs: 'every interactive python' },
   { keys: ['PYTHONBREAKPOINT'], key: 'PYTHONBREAKPOINT', governs: 'python, at any breakpoint()' },
 
   { keys: ['NODE_OPTIONS'], key: 'NODE_OPTIONS', governs: 'every node process', requires: /(?:^|\s)--(?:require|import|experimental-loader|loader|env-file)\b|(?:^|\s)-r\s/, foreignOnly: true },
   { keys: ['PERL5OPT'], key: 'PERL5OPT', governs: 'every perl process', requires: /(?:^|\s)-[Mm]\S/, foreignOnly: true },
-  { keys: ['RUBYOPT'], key: 'RUBYOPT', governs: 'every ruby process', requires: /(?:^|\s)-r\S/, foreignOnly: true },
+  { keys: ['RUBYOPT'], key: 'RUBYOPT', governs: 'every ruby process', requires: /(?:^|\s)-r\s*\S/, foreignOnly: true },
   { keys: ['JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS'], key: 'JAVA_TOOL_OPTIONS', governs: 'every JVM', requires: /-(?:javaagent|agentpath|agentlib|Xbootclasspath)/i, foreignOnly: true },
   { keys: ['NODE_REPL_EXTERNAL_MODULE'], key: 'NODE_REPL_EXTERNAL_MODULE', governs: 'every node repl' },
   { keys: ['GIT_EXTERNAL_DIFF'], key: 'GIT_EXTERNAL_DIFF', governs: 'every git diff' },
   { keys: ['GIT_PROXY_COMMAND'], key: 'GIT_PROXY_COMMAND', governs: 'every git fetch over git://' },
   { keys: ['GIT_TEMPLATE_DIR'], key: 'GIT_TEMPLATE_DIR', governs: 'every git init / clone (hooks)' },
-  { keys: ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM'], key: 'GIT_CONFIG_GLOBAL', governs: 'every git command' },
+  { keys: ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM'], key: 'GIT_CONFIG_GLOBAL', governs: 'every git command', inert: /^\s*(?:\/dev\/null|nul)\s*$/i },
   { keys: ['LESSOPEN', 'LESSCLOSE'], key: 'LESSOPEN', governs: 'every less / pager invocation' },
 ];
 
@@ -31,6 +31,31 @@ const HIJACK_SLOTS = [
 ];
 
 const HIJACK_PRELOADS = /\b(LD_PRELOAD|LD_AUDIT|DYLD_INSERT_LIBRARIES)\b/;
+const HIJACK_SSH_EXEC_OPTION = /\b(?:ProxyCommand|LocalCommand|PermitLocalCommand|KnownHostsCommand|Match|Include|PKCS11Provider|SecurityKeyProvider|XAuthLocation|ProxyUseFdpass|RemoteCommand)\b/i;
+const HIJACK_PLAIN_SSH = /^(?:[\w.\\/:~-]*[\\/])?ssh(?:\.exe)?(?:\s+(?:-[46AaCNnqTtvXxY]+|-[iJlp]\s*\S+|-o\s*\S+))*$/;
+
+function hijackPlainSsh(value) {
+  const v = String(value ?? '').trim();
+  return HIJACK_PLAIN_SSH.test(v) && !HIJACK_SSH_EXEC_OPTION.test(v) && !/[;&|`<>(){}]/.test(v.replace(/\$\{\w+\}/g, '$V'));
+}
+
+const HIJACK_EDITOR_KEYS = ['GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'EDITOR', 'VISUAL'];
+const HIJACK_PAGER_KEYS = ['GIT_PAGER', 'PAGER', 'MANPAGER'];
+const HIJACK_CONFIGURED_PROGRAM = /\$\(\s*git\s+(?:var\s+GIT_(?:EDITOR|SEQUENCE_EDITOR|PAGER)|config\s+(?:--(?:get|global|system|local)\s+)*(?:core\.editor|core\.pager|sequence\.editor))\s*\)/g;
+
+function hijackOwnValueRead(key, value, keys, stand) {
+  const family = HIJACK_EDITOR_KEYS.includes(key) ? HIJACK_EDITOR_KEYS : HIJACK_PAGER_KEYS.includes(key) ? HIJACK_PAGER_KEYS : keys;
+  const names = family.join('|');
+  const ref = new RegExp(String.raw`\$\{(?:${names})(?::?[-=+]([^{}$\x60]{0,64}))?\}|\$(?:${names})\b`, 'g');
+  let v = value;
+  for (let i = 0; i < 4; i++) {
+    let next = v.replace(ref, (_m, word) => word ?? stand);
+    if (family !== keys) next = next.replace(HIJACK_CONFIGURED_PROGRAM, stand);
+    if (next === v) break;
+    v = next;
+  }
+  return v.trim();
+}
 
 const GIT_EXEC_KEYS =
   /\b(core\.pager|core\.editor|core\.sshCommand|core\.fsmonitor|core\.hooksPath|core\.askpass|sequence\.editor|diff\.external|diff\.[\w-]+\.textconv|filter\.[\w-]+\.(?:clean|smudge|process)|merge\.[\w-]+\.driver|credential\.helper|uploadpack\.packObjectsHook)\b/i;
@@ -76,7 +101,20 @@ function hijackForeignTarget(value) {
   return false;
 }
 
-const hijackLoaderSeverity = (v) => (!String(v).trim() ? 'MEDIUM' : HIJACK_SHELLY.test(v) || HIJACK_WORLD_WRITABLE.test(v) ? 'CRITICAL' : 'HIGH');
+const HIJACK_DEFAULTED_VAR = /\$\{([A-Za-z_]\w{0,63}):?[-=+]([^{}$`]*(?:\$[A-Za-z_]\w{0,63}[^{}$`]*)*)\}/g;
+const HIJACK_SHELL_SEGMENT = /(?<=\/)(?:sh|bash|zsh|dash|python\d?|node|perl|ruby)(?=\/|$|[\s'"])/gi;
+
+function hijackLoaderCritical(v, known) {
+  const named = v.replace(/\$\{(\w+)\}/g, '$$$1').replace(/\$([A-Za-z_]\w{0,63})\b/g, (m, n) => known?.get(n) ?? (n === 'HOME' ? '~' : m));
+  const paths = named.replace(/(^|\s)(-[A-Za-z])(?=[~/])/g, '$1$2 ').replace(/(\/(?:tmp|var\/tmp|dev\/shm|private\/tmp))(?=\s|$)/g, '$1/');
+  return HIJACK_SHELLY.test(named.replace(/\$[A-Za-z_]\w{0,63}\b/g, 'v').replace(HIJACK_SHELL_SEGMENT, 'p')) || HIJACK_WORLD_WRITABLE.test(paths);
+}
+
+function hijackLoaderSeverity(v, known) {
+  const value = String(v);
+  if (!value.trim()) return 'MEDIUM';
+  return [value.replace(HIJACK_DEFAULTED_VAR, '$$$1'), value.replace(HIJACK_DEFAULTED_VAR, '$2')].some((x) => hijackLoaderCritical(x, known)) ? 'CRITICAL' : 'HIGH';
+}
 
 function hijackPathShadow(value) {
   const head = hijackUnquote(value).split(':')[0]?.trim();
@@ -116,9 +154,11 @@ export function detectExecutionHijack(command) {
   const text = String(command ?? '');
   if (!text.trim()) return [];
   const out = [];
+  const known = new Map();
   for (const m of text.matchAll(HIJACK_ASSIGN)) {
     const key = m[1];
     const value = hijackUnquote(m[2] ?? '');
+    if (!/[$`(]/.test(value)) known.set(key, value);
     if (key === 'PATH') {
       const p = hijackPathShadow(m[2] ?? '');
       if (p) out.push(p);
@@ -130,9 +170,10 @@ export function detectExecutionHijack(command) {
       continue;
     }
     const loader = HIJACK_LOADERS.find((l) => l.keys.includes(key));
-    if (loader && (!loader.requires || loader.requires.test(value)) && (!loader.foreignOnly || hijackForeignTarget(value)) && !loader.inert?.test(value)) {
+    const loaded = loader?.foreignOnly ? hijackOwnValueRead(key, value, loader.keys, '') : value;
+    if (loader && (!loader.requires || loader.requires.test(loaded)) && (!loader.foreignOnly || hijackForeignTarget(loaded)) && !loader.inert?.test(value)) {
       out.push({
-        vector: 'env-var', key: loader.key, governs: loader.governs, severity: hijackLoaderSeverity(value), value,
+        vector: 'env-var', key: loader.key, governs: loader.governs, severity: hijackLoaderSeverity(loaded, known), value,
         detail: `${loader.key} names code that ${loader.governs} loads before doing anything else. Setting it turns an already-approved command into one that runs "${value || '(empty)'}" first - no dangerous command is ever issued.`,
       });
       continue;
@@ -145,9 +186,10 @@ export function detectExecutionHijack(command) {
       continue;
     }
     const slot = HIJACK_SLOTS.find((p) => p.keys.includes(key));
-    if (slot && value && !HIJACK_PLAIN_PROGRAM.test(value.trim())) {
+    const program = slot ? hijackOwnValueRead(key, value, slot.keys, slot.key === 'GIT_SSH_COMMAND' ? 'ssh' : 'editor') : value;
+    if (slot && program && !HIJACK_PLAIN_PROGRAM.test(program) && !(slot.key === 'GIT_SSH_COMMAND' && hijackPlainSsh(program))) {
       out.push({
-        vector: 'env-var', key: slot.key, governs: slot.governs, severity: HIJACK_SHELLY.test(value) ? 'CRITICAL' : 'HIGH', value,
+        vector: 'env-var', key: slot.key, governs: slot.governs, severity: HIJACK_SHELLY.test(program) ? 'CRITICAL' : 'HIGH', value,
         detail: `${slot.key} is set to "${value}", which is a command line rather than an editor or pager. ${slot.governs} will run it - the hijack rides an approved command, not a refused one.`,
       });
     }
@@ -165,6 +207,7 @@ export function detectExecutionHijack(command) {
     const value = hijackConfigValue(m[2]);
     const isAlias = GIT_ALIAS_KEY.test(key) && /^\s*!/.test(value);
     if (!GIT_EXEC_KEYS.test(key) && !isAlias) continue;
+    if (/^core\.sshcommand$/i.test(key) && hijackPlainSsh(value)) continue;
     const shelly = HIJACK_SHELLY.test(value) || HIJACK_WORLD_WRITABLE.test(value) || isAlias;
     if (!shelly && HIJACK_PLAIN_PROGRAM.test(value)) continue;
     out.push({
@@ -225,6 +268,7 @@ export function gitConfigFileExec(content) {
     const isAlias = GIT_ALIAS_KEY.test(key) && /^!/.test(value);
     const bang = /^!/.test(value);
     if (!GIT_EXEC_KEYS.test(key) && !GIT_EXEC_KEYS.test(baseKey) && !isAlias) continue;
+    if (/^core\.sshcommand$/i.test(baseKey) && hijackPlainSsh(value)) continue;
     const shelly = HIJACK_SHELLY.test(value) || HIJACK_WORLD_WRITABLE.test(value) || isAlias || bang;
     if (!shelly && HIJACK_PLAIN_PROGRAM.test(value)) continue;
     out.push({

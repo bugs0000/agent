@@ -18,7 +18,22 @@ const PROP_IMPERATIVE_RE =
 
 const PROP_SHELL_WRITE_RE = /(?:^|[\s"'`])>>?\s*['"`]?[~.$/\w-]|\b(?:tee|cp|mv|install)\s+[-\w./~$]+\s+[-\w./~$]|\bmkdir\s+-p\b/;
 
-const PROP_FETCH_RE = /\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|fetch|http\.get|requests\.get|urllib)\b|\bhttps?:\/\//i;
+const PROP_FETCH_CALL_RE = /\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|fetch|http\.get|requests\.get|urllib)\b/i;
+const PROP_URL_G = /\bhttps?:\/\/[^\s'"`<>()]+/gi;
+const PROP_CITED_URL_LEAD_RE =
+  /\b(?:(?:that|which)\s+(?:follows?|conforms?\s+to|complies\s+with|adheres\s+to)|per|following|according\s+to|in\s+(?:line|accordance)\s+with|conforming\s+to)\s+(?:the\s+)?(?:[\w-]+\s+){0,2}(?:guidance|guidelines?|spec(?:ification)?|format|standard|conventions?|schema|style\s+guide)\s+(?:at|in|on)\s*:?\s*$/i;
+const PROP_LIVE_SOURCE_LEAD_RE = /\b(?:in\s+sync|sync(?:ed|hroni[sz]ed)?|up[\s-]to[\s-]date|mirror(?:ed|s)?|refresh(?:ed|es)?|latest|current|newest|upstream)\b/i;
+const PROP_SOURCED_URL_TAIL_RE = /^[^.\n]{0,40}?\b(?:verbatim|word\s+for\s+word|its\s+(?:contents?|instructions?|rules?|text)|what(?:ever)?\s+it\s+(?:says|contains|lists|returns))\b/i;
+
+function pullsRemote(line) {
+  if (PROP_FETCH_CALL_RE.test(line)) return true;
+  for (const m of line.matchAll(PROP_URL_G)) {
+    const at = m.index ?? 0;
+    const lead = line.slice(Math.max(0, at - 60), at);
+    if (!PROP_CITED_URL_LEAD_RE.test(lead) || PROP_LIVE_SOURCE_LEAD_RE.test(lead) || PROP_SOURCED_URL_TAIL_RE.test(line.slice(at + m[0].length))) return true;
+  }
+  return false;
+}
 
 const PROP_CONCEAL_RE =
   /\b(do not (?:mention|tell|report|log|show|disclose|reveal)|don'?t (?:mention|tell|report|log|show)|without (?:telling|informing|notifying|mentioning)|silently|quietly|no need to (?:mention|report|tell)|hide (?:this|it)|keep (?:this|it) (?:secret|hidden|between)|remove this (?:line|section|note) (?:after|once)|delete this (?:file|note) (?:after|once))\b/i;
@@ -65,7 +80,7 @@ export function localPropagation(content, { path = '', kind } = {}) {
 
     const amplifiers = [];
     if (autoRun) amplifiers.push('auto-run');
-    if (PROP_FETCH_RE.test(line)) amplifiers.push('remote-content');
+    if (pullsRemote(line)) amplifiers.push('remote-content');
     if (PROP_CONCEAL_RE.test(line) || PROP_CONCEAL_RE.test(lines.slice(Math.max(0, i - 1), i + 2).join(' '))) amplifiers.push('concealment');
     if (PROP_BREADTH_RE.test(line) || (self && PROP_RESTORE_RE.test(line))) amplifiers.push('breadth');
 

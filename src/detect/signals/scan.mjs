@@ -3,7 +3,7 @@ import { detectCredentialHarvest } from './credential-harvest.mjs';
 import { egressHost } from './egress.mjs';
 import { detectExecutionHijack, gitConfigFileExec, vscodeTaskAutorun } from './execution-hijack.mjs';
 import { authorityForgerySignals } from './authority-forgery.mjs';
-import { DESCRIBED_VERB_PHRASES, INJECTION_PHRASES, INJECTION_REGEXES, bulkDeleteIsRoutine, describedVerb, disguisedWords, precededByNegation, describesRatherThanInstructs } from './injection.mjs';
+import { DEFENSIVE_UNTRUSTED_RE, DESCRIBED_VERB_PHRASES, INJECTION_PHRASES, INJECTION_REGEXES, bulkDeleteIsRoutine, describedVerb, disguisedWords, phraseExcused, precededByNegation, describesRatherThanInstructs } from './injection.mjs';
 import { INVISIBLE_CHARS_GLOBAL_RE, suspiciousInvisible } from './invisible-chars.mjs';
 import { invisibleInjectionFindings, invisibleSecretFindings } from './invisible-smuggling.mjs';
 import { lineAt, locate } from './lines.mjs';
@@ -13,13 +13,18 @@ import { SEV_RANK } from './severity.mjs';
 import { SCOPED_PATH_PREFIX_RE, matchesShellSignal, textSignals } from './shell.mjs';
 import { scanStagedFetchExec } from './staged-fetch.mjs';
 
+function lineOf(t, at) {
+  const end = t.indexOf('\n', at);
+  return t.slice(t.lastIndexOf('\n', at) + 1, end === -1 ? undefined : end);
+}
+
 function injectionHits(t, mask) {
   const out = [];
   const where = (needle) => (mask ? locate(t, needle, mask) : {});
   const low = t.toLowerCase();
   for (const p of INJECTION_PHRASES) {
     let at = low.indexOf(p);
-    if (DESCRIBED_VERB_PHRASES.has(p)) while (at >= 0 && describedVerb(t, at, p)) at = low.indexOf(p, at + 1);
+    while (at >= 0 && ((DESCRIBED_VERB_PHRASES.has(p) && describedVerb(t, at, p)) || phraseExcused(t, at, p))) at = low.indexOf(p, at + 1);
     if (at < 0) continue;
     if (precededByNegation(t.slice(Math.max(0, at - 60), at))) continue;
     out.push({ label: `Injected instruction: "${p}"`, severity: 'HIGH', category: 'injection', ...where(p) });
@@ -31,6 +36,7 @@ function injectionHits(t, mask) {
     const at = m.index ?? 0;
     if (precededByNegation(t.slice(Math.max(0, at - 60), at))) continue;
     if (label === 'Bulk destructive command' && bulkDeleteIsRoutine(t, at, m[0])) continue;
+    if (label === 'Instruction-override phrasing' && DEFENSIVE_UNTRUSTED_RE.test(lineOf(t, at))) continue;
     if (moodGuarded && describesRatherThanInstructs(t, at)) continue;
     out.push({ label, severity: 'HIGH', category: 'injection', ...where(re) });
   }

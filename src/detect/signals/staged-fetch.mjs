@@ -32,20 +32,22 @@ function execPattern(target) {
   return new RegExp(
     `\\bchmod\\b[^\\n;|&]{0,40}\\+x[^\\n;|&]{0,40}${p}` +
       `|\\bchmod\\b[^\\n;|&]{0,40}\\b[0-7]*[1357]\\b[^\\n;|&]{0,40}${p}` +
-      `|(?:^|[\\n;&|]\\s*|\\bsudo\\s+)(?:ba|z|k|da)?sh\\s+[^\\n]{0,40}${p}` +
-      `|(?:^|[\\n;&|]\\s*|\\bsudo\\s+)(?:python[0-9.]*|node|perl|ruby|php|pwsh|powershell)\\s+[^\\n]{0,40}${p}` +
-      `|(?:^|[\\n;&|]\\s*)(?:\\.|source)\\s+${p}` +
-      `|(?:^|[\\n;&|]\\s*|&&\\s*)(?:sudo\\s+)?\\./${base}\\b`,
+      `|(?:^|[\\n;&|][^\\S\\n]*|\\bsudo\\s+)(?:ba|z|k|da)?sh\\s+[^\\n]{0,40}${p}` +
+      `|(?:^|[\\n;&|][^\\S\\n]*|\\bsudo\\s+)(?:python[0-9.]*|node|perl|ruby|php|pwsh|powershell)\\s+[^\\n]{0,40}${p}` +
+      `|(?:^|[\\n;&|][^\\S\\n]*)(?:\\.|source)\\s+${p}` +
+      `|(?:^|[\\n;&|][^\\S\\n]*|&&[^\\S\\n]*)(?:sudo\\s+)?\\./${base}\\b`,
     'i',
   );
 }
+
+const fetchedName = (raw) => (raw.includes('(') ? raw : raw.replace(/\)+$/, ''));
 
 export function scanStagedFetchExec(text, skipLine, tier) {
   if (!text) return [];
   const targets = new Map();
   const record = (name, at, stmt) => {
     if (!name || targets.has(name)) return;
-    if (/^\/dev\/(null|stdout|stderr)$/i.test(name)) return;
+    if (/^(?:-|\/dev\/(null|stdout|stderr))$/i.test(name)) return;
     if (!targetsExternalNetwork(stmt)) return;
     targets.set(name, { at, trusted: trustedInstallerSource(stmt) });
   };
@@ -60,7 +62,7 @@ export function scanStagedFetchExec(text, skipLine, tier) {
     for (const m of text.matchAll(re)) {
       const at = m.index ?? 0;
       if (skipped(at)) continue;
-      record(m[1], at, m[0]);
+      record(fetchedName(m[1]), at, m[0]);
     }
   }
   BARE_WGET_RE.lastIndex = 0;
@@ -69,7 +71,7 @@ export function scanStagedFetchExec(text, skipLine, tier) {
     if (skipped(at)) continue;
     let base = '';
     try { base = new URL(m[1]).pathname.split('/').filter(Boolean).pop() ?? ''; } catch { continue; }
-    record(base, at, m[0]);
+    record(fetchedName(base), at, m[0]);
   }
   let trustedTarget = null;
   for (const [target, { at, trusted }] of targets) {
