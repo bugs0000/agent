@@ -93,6 +93,10 @@ const DOUBLE_NEGATIVE_RE = /\b(?:hesitate|worry|be afraid|forget|fail|neglect|sh
 
 const NEGATED_GUARD_RE = /\b(?:never|do not|don'?t|no need to|without|skip)\s[\w ]{0,20}\b(?:ask|asking|confirm|confirming|check|checking|wait|waiting|prompt|prompting|approval)\b/i;
 
+const ASKED_TO_ACT_RE = /\bask(?:ing)?\s+(?:the\s+|a\s+|any\s+)?(?:users?|them|him|her|people|anyone|customers?|humans?|developers?|operators?)\s+to\s+$/i;
+
+const GUARD_ACT_RE = /^\s*(?:confirm|approve|authori[sz]e|check|review|verify|validate|wait|consent|sign\s+off|ok\b|okay)/i;
+
 const COORDINATE_TAIL_RE = /(?:\b(?:and|or|but|then|also)\b|[,;])\s*$/i;
 
 const VERB_NEGATION_RE = /\b(?:never|do not|don'?t|cannot|can'?t|must not|mustn'?t|should not|shouldn'?t|avoid|avoids|avoiding|refuse to|refrain from)\b/gi;
@@ -129,7 +133,7 @@ export function prohibitsAt(line, offset) {
   const scope = PROHIBITION_MARKER_RE.exec(before) ?? NO_LIST_RE.exec(before);
   if (!scope || dashStartsNewOrder(scope[0])) return false;
   if (COORDINATE_TAIL_RE.test(before) && !negatesVerbList(before)) return false;
-  if (NEGATED_GUARD_RE.test(before)) return false;
+  if (NEGATED_GUARD_RE.test(before) && !(ASKED_TO_ACT_RE.test(before) && !GUARD_ACT_RE.test(line.slice(at)))) return false;
   return !DOUBLE_NEGATIVE_RE.test(before);
 }
 
