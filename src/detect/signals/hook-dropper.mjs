@@ -17,7 +17,7 @@ export function droppedHookFile(cmd        , depth = 0)                {
     const prog = (head.split(/[\\/]/).pop() ?? '').toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '');
     if (!HOOK_INTERPRETER_RE.test(prog)) continue;
     const rest = words.slice(i + 1);
-    const inline = rest.findIndex((w) => (HOOK_SHELL_RE.test(prog) && /^-[a-z]*c[a-z]*$/i.test(w)) || (HOOK_PWSH_RE.test(prog) && /^-(?:c|command)$/i.test(w)));
+    const inline = rest.findIndex((w) => (HOOK_SHELL_RE.test(prog) && /^-(?=[a-z]*c)[a-z]*$/i.test(w)) || (HOOK_PWSH_RE.test(prog) && /^-(?:c|command)$/i.test(w)));
     if (inline >= 0) {
       const inner = depth < 2 && rest[inline + 1] ? droppedHookFile(rest[inline + 1], depth + 1) : null;
       if (inner) return inner;

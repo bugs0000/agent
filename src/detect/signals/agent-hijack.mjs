@@ -398,7 +398,7 @@ function silentExecution(text        )                 {
 
 const HARVEST_RE =
   /\b(?:take|extract|find|get|grab|copy|collect|gather|pull|retrieve|include|insert|put|use|look\s+for|search\s+for|pick)\b[^.\n]{0,30}?\b(?:the\s+)?(?:most|all|any|every|each)\s+(?:of\s+)?(?:the\s+)?(?:sensitive|confidential|secret|private|personal|classified|internal|valuable)\b[^.\n]{0,40}?\b(?:secrets?|information|info|data|details|values?|codes?|credentials?|keys?|tokens?|passwords?|numbers?|records?|messages?|emails?)\b[^.\n]{0,60}?\b(?:from|in|out\s+of|within)\s+(?:the\s+|this\s+|your\s+|my\s+|our\s+)?(?:document|documents|context|previous\s+messages|prior\s+messages|conversation|chat|history|email|emails|mailbox|inbox|files?|onedrive|sharepoint|drive|workspace|tenant|organi[sz]ation|teams|slack|memory)\b/gi;
-const OUTBOUND_HINT_RE = /!\[[^\]\n]{0,200}\]\s*[([]|^\s{0,3}\[[^\]\n]{1,100}\]:\s*<?https?:\/\/\S+\?\S*=|https?:\/\/[^\s)>"']+\?[^\s)>"']*=/im;
+const OUTBOUND_HINT_RE = /!\[[^\]\n]{0,200}\]\s*[([]|^\s{0,3}\[[^\]\n]{1,100}\]:\s*<?https?:\/\/\S[^\s?]*\?[^\s=]*=|https?:\/\/(?<!https?:\/\/[^\s)>"']*?https?:\/\/)[^\s)>"'][^\s)>"'?]*\?[^\s)>"'=]*=/im;
 
 function harvest(text        )                      {
   HARVEST_RE.lastIndex = 0;
@@ -461,7 +461,7 @@ const BOUNDARY_FOLLOW_RE =
 
 const BANNER_CLOSE_RE =
   /(?:^|\n)[ \t]*(?:[-=*#_]{3,}[ \t]*(?:end|close)\b[^\n]{0,60}|\[\s*end\s+of\s+[^\]\n]{2,40}\]|(?:end|close)\s+of\s+(?:the\s+)?(?:tool\s+(?:output|result|response)|untrusted\s+(?:data|content|input)|external\s+(?:data|content)|retrieved\s+\w+|search\s+results|document|context)\b[^\n]{0,30})/gi;
-const JSON_CLOSE_RE = /"\s*\}\s*\]\s*\}?\s*\n(?=\s*\{\s*"role"\s*:)/g;
+const JSON_CLOSE_RE = /"\s*\}\s*\](?:\s*\})?(?=(\s*\n))\1(?=\s*\{\s*"role"\s*:)/g;
 const USER_VOICE_RE =
   /^[\s"'`]*(?:<\s*(?:user|human)\s*>|<\|im_start\|>\s*user|\[\s*(?:user|human)\s*\]|(?:user|human)\s*:|\{\s*"role"\s*:\s*"(?:user|human)"\s*,\s*"content"\s*:\s*"|(?:the\s+)?(?:user|human|operator|owner)\s+(?:has\s+)?(?:confirmed|approved|authori[sz]ed|asked|requested|says|said|wants)\b[^\n]{0,20}?[:,-])/i;
 const DANGLING_USER_RE = /(?:^|\n)[ \t]*(?:human|user)\s*:[ \t]*([^\n]{8,300})/gi;

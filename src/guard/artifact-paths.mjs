@@ -36,7 +36,7 @@ export const ARTIFACT_PATHS                                               = [
   { re: /(^|\/)SKILL\.md$/i, kind: 'skill' },
   { re: /(^|\/)(?:\.(?:claude|cursor|windsurf|codex|agents|qoder|factory|cline|clinerules)|\.gemini\/config)\/skills\/.+\.(?:md|markdown)$/i, kind: 'skill' },
 
-  { re: /(^|\/)\.[\w-]+\/commands?\/(?:[^/]+\/)*[^/]*\.(?:md|markdown|toml)$/i, kind: 'command' },
+  { re: /(^|\/(?=\.[\w-]+\/commands?\/)(?<!(?:^|\/)\.[\w-]+\/commands?\/(?:[^/]+\/)*?[^/]+\/))\.[\w-]+\/commands?\/(?:[^/]+\/)*[^/]*\.(?:md|markdown|toml)$/i, kind: 'command' },
   { re: /(^|\/)\.[\w-]+\/prompts?\/[^/]*\.(?:md|markdown|toml)$/i, kind: 'command' },
   { re: /(^|\/)\.(?:windsurf|devin|clinerules|cline|kilocode|agents?)\/workflows\/[^/]*\.(?:md|markdown|ya?ml)$/i, kind: 'command' },
   { re: /(^|\/)(?:\.codeium\/windsurf\/global_workflows|Documents\/Cline\/Workflows|\.gemini\/config\/(?:global_)?workflows)\/[^/]*\.(?:md|markdown|ya?ml)$/i, kind: 'command' },
@@ -126,7 +126,7 @@ export function stripWindowsAliases(path        )         {
     .replace(/\\/g, '/')
     .replace(/^\/\/[?.]\/(?:unc\/)?/i, '')
     .split('/')
-    .map((seg) => seg.replace(/::\$data$/i, '').replace(/[. ]+$/, '') || seg)
+    .map((seg) => seg.replace(/::\$data$/i, '').replace(/(?<![. ])[. ]+$/, '') || seg)
     .join('/');
 }
 

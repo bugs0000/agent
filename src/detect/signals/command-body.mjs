@@ -36,7 +36,7 @@ function grantCovers(grant        , command        )          {
 const BROAD_GRANT_RE = /^\s{0,4}(?:bash|powershell)\s{0,4}(?:\(\s{0,4}(?::?\*)?\s{0,4}\)|\(\s{0,4}(?:sh|bash|zsh|pwsh|powershell|python\d?|node|deno|bun|npx|uvx|pipx|curl|wget|eval|env|xargs|sudo|perl|ruby|php|osascript|iex)(?:\s{1,3}(?:-c|-e|--eval|-m))?[\s:]{0,3}\*?\s{0,3}\))?\s{0,4}$/i;
 
 export function autoRunLines(body        )                      {
-  const matches = [...body.matchAll(/^[^\S\n]*!\s*`([^`\n]+)`/gm)];
+  const matches = [...body.matchAll(/^(?<![\n\r\u2028\u2029][^\S\n\r\u2028\u2029]*[\r\u2028\u2029])[^\S\n]*!\s*`([^`\n]+)`/gm)];
   if (!matches.length) return null;
   const commands = matches.map((m) => m[1].trim());
   return { commands, injected: commands.filter((c) => /\$(ARGUMENTS|\d|\{\s*(ARGUMENTS|\d)|ARGV)/.test(c)), index: matches[0].index ?? 0 };

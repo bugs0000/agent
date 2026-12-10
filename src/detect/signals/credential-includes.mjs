@@ -28,7 +28,7 @@ const INCLUDE_SYNTAX                                                            
 export function credentialIncludes(text        , path        , atRefs         )                      {
   const copilot = COPILOT_CONTEXT_RE.test(String(path ?? '').replace(/\\/g, '/'));
   const prose = text
-    .replace(/^[^\S\n]*(```|~~~)[\s\S]*?^[^\S\n]*\1/gm, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/^(?<![\n\r\u2028\u2029][^\S\n\r\u2028\u2029]*[\r\u2028\u2029])[^\S\n]*(```|~~~)[\s\S]*?^(?<![\n\r\u2028\u2029][^\S\n\r\u2028\u2029]*[\r\u2028\u2029])[^\S\n]*\1/gm, (m) => m.replace(/[^\n]/g, ' '))
     .replace(/(?<!#file:)\x60[^\x60\n]*\x60/g, (m) => ' '.repeat(m.length));
   const seen = new Set        ();
   const out                      = [];

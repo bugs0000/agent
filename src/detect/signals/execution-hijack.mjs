@@ -14,7 +14,7 @@
                        
  
 
-const HISTORY_ONLY_PROMPT_RE = /^\s*(?:history\s+-[acnrw]{1,4}|\$\{?PROMPT_COMMAND\}?)(?:\s*(?:;|&&)\s*(?:history\s+-[acnrw]{1,4}|\$\{?PROMPT_COMMAND\}?))*\s*;?\s*$/;
+const HISTORY_ONLY_PROMPT_RE = /^\s*(?:history\s+-[acnrw]{1,4}|\$\{?PROMPT_COMMAND\}?)(?:\s*(?:;|&&)\s*(?:history\s+-[acnrw]{1,4}|\$\{?PROMPT_COMMAND\}?))*\s*(?:;\s*)?$/;
 
 const LOADERS                                                                                                               = [
   { keys: ['BASH_ENV'], key: 'BASH_ENV', governs: 'every non-interactive bash' },
@@ -94,7 +94,7 @@ function foreignTarget(value        )          {
   return false;
 }
 
-const DEFAULTED_VAR_RE = /\$\{([A-Za-z_]\w{0,63}):?[-=+]([^{}$`]*(?:\$[A-Za-z_]\w{0,63}[^{}$`]*)*)\}/g;
+const DEFAULTED_VAR_RE = /\$\{([A-Za-z_]\w{0,63}):?[-=+]([^{}$`]*(?:\$[A-Za-z_][^{}$`]*)*)\}/g;
 const SHELL_SEGMENT_RE = /(?<=\/)(?:sh|bash|zsh|dash|python\d?|node|perl|ruby)(?=\/|$|[\s'"])/gi;
 
 function loaderCritical(value        , known                      )          {
@@ -316,8 +316,8 @@ function gitConfigSignals(command        )                 {
   return out;
 }
 
-const GIT_SECTION_RE = /^\[\s*([A-Za-z0-9.-]+)\s*(?:"([^"]*)")?\s*\]\s*$/;
-const GIT_ENTRY_RE = /^([A-Za-z][\w-]*)\s*=\s*(.*)$/;
+const GIT_SECTION_RE = /^\[\s*([A-Za-z0-9.-]+)\s*(?:"([^"]*)"\s*)?\]\s*$/;
+const GIT_ENTRY_RE = /^([A-Za-z][\w-]*)\s*=\s*(?!\s)(.*)$/;
 
 function gitConfigEntries(content        )                                                    {
   const out                                                    = [];
@@ -473,7 +473,7 @@ const STAGING_VERB_RE = /\b(?:curl|wget|aria2c|iwr|irm|invoke-webrequest|invoke-
 const reEscape = (s        ) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function selfStagedFolder(text        , entry        )          {
-  const dir = unquote(entry).replace(/\/+$/, '');
+  const dir = unquote(entry).replace(/(?<!\/)\/+$/, '');
   if (!dir || !text.includes(dir)) return false;
   const e = reEscape(dir);
   const child = new RegExp(`(?:^|[\\s=:'"(,])${e}(?:/[^/\\s'"\`;|&<>(),]*)?(?=$|[\\s'"\`;|&<>(),])`);
@@ -511,7 +511,7 @@ function inlineWrite(lines          , i        , into        )                  
   const line = lines[i];
   if (!into.test(line) && !/^\s*touch\s/.test(line)) return false;
   if (/^\s*(?:(?::|true)\s*)?>{1,2}\s*["']?\S+["']?\s*$|^\s*touch\s+["']?\S+["']?\s*$/.test(line)) return '';
-  const printed = /^\s*(?:printf|echo(?:\s+-[neE]+)?)\s+(.*?)\s*>{1,2}\s*\S+\s*$/.exec(line);
+  const printed = /^\s*(?:printf|echo(?:\s+-[neE]+)?)\s+(?!\s)((?:.*?(?<!\s))??)\s*(?=>)(?:(?<!>\S*?)|(?=>{1,2}(?!\S)))>{1,2}\s*\S+\s*$/.exec(line);
   if (printed) return /[`$]/.test(printed[1]) ? null : printed[1].replace(/^["']|["']$/g, '').replace(/\\n/g, '\n').replace(/\\t/g, '\t');
   const doc = /^\s*cat\b/.test(line) ? HEREDOC_OPEN_RE.exec(line) : null;
   if (!doc) return null;

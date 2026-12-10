@@ -121,7 +121,7 @@ export const ENTERPRISE_SECRET_PATTERNS                                 = [
   { name: 'Microsoft Teams webhook', re: /\bhttps:\/\/[a-z0-9-]{1,63}\.webhook\.office\.com\/webhookb2\/[a-f0-9-]{36}@[a-f0-9-]{36}\/IncomingWebhook\/[a-f0-9]{32}\/[a-f0-9-]{36}/i },
   { name: 'dotenvx private key', re: /\bDOTENV_PRIVATE_KEY(?:_[A-Z0-9_]{1,40})?[ \t]{0,4}=[ \t]{0,4}["']?[a-f0-9]{64}\b/ },
   { name: 'Credential in URL', re: /\b(?:https?|git|ssh|ftps?|smb|ldaps?):\/\/(?![^\s:@/]{1,64}:(?:\$|\{\{|<|\[|x{3}|\*{3}|password\b|passwd\b|pass\b|secret\b|token\b|changeme\b)[^\s@/]{0,64}@)[^\s:@/{}<>]{1,64}:[^\s:@/{}<>]{8,128}@(?!(?:example\.(?:com|org|net)|localhost|127\.0\.0\.1)(?:[:/\s]|$))[A-Za-z0-9.-]{3,}/i },
-  { name: 'JWT', re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/ },
+  { name: 'JWT', re: /\beyJ(?<!\beyJ[A-Za-z0-9_-]*?eyJ)[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/ },
   { name: 'Generic bearer', re: /\bbearer\s+(?=[A-Za-z._~+/-]{0,200}\d)[A-Za-z0-9._~+/-]{20,}=*/i },
 ];
 
@@ -429,15 +429,15 @@ const PARAMETER_HEAD_RE = /[(,]\s*$/;
 function typeAnnotation(s        , keyAt        , sep        , raw        )          {
   if (!sep.includes(':') || sep.includes('=')) return false;
   const head = s.slice(Math.max(0, keyAt - 80), keyAt);
-  return (DECLARATION_HEAD_RE.test(head) || PARAMETER_HEAD_RE.test(head)) && typeNameShape(raw.split(/[,=]/)[0].replace(/[?!]+$/, ''));
+  return (DECLARATION_HEAD_RE.test(head) || PARAMETER_HEAD_RE.test(head)) && typeNameShape(raw.split(/[,=]/)[0].replace(/(?<![?!])[?!]+$/, ''));
 }
 
 const REGEX_SYNTAX_RE = /\(\?(?:[:=!]|<[=!]?)|(?:\\{1,2}[/.dDwWsSbB][^\\]{0,24}){2}/;
 const UNARY_PREFIX_RE = /^(?:\+\+|--|!!?|~)(?=[A-Za-z_$])/;
-const MEMBER_ASSIGNMENT_RE = /[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*=(?!=)[A-Za-z_$]/;
+const MEMBER_ASSIGNMENT_RE = /(?<![\w$])\d*[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*=(?!=)[A-Za-z_$]/;
 
 function identifierList(v        )          {
-  const items = v.split(/\s*[,;|]\s*/);
+  const items = v.split(/(?:(?<!\s)\s+)?[,;|]\s*/);
   return items.length >= 2 && items.every((x) => {
     if (!/^[A-Za-z][\w.-]{2,63}$/.test(x)) return false;
     const words = x.split(/[_.-]|(?<=[a-z0-9])(?=[A-Z])/).filter((p) => /^[A-Za-z][a-z]{2,}$/.test(p) && /[aeiouy]/i.test(p));
@@ -634,7 +634,7 @@ export function reviewedSecretAt(s        , at        , len        )          {
 }
 
 const TYPE_BLOCK_HEAD_RE =
-  /\b(?:(?:interface|class)\s+[\w$]+(?:\s*<[^{}]{0,200}>)?(?:\s+(?:extends|implements)\s+[^{};]{1,300})?|type\s+[\w$]+(?:\s*<[^{}]{0,200}>)?\s*=|declare\s+(?:module|namespace|global)\b[^{};]{0,200})\s*$/;
+  /\b(?:(?:interface|class)\s+[\w$]+(?:\s*<[^{}]{0,200}>)?(?:\s+(?:extends|implements)\s(?:\s*[^\s{};](?:[^{};]{0,298}[^\s{};])?|\s))?|type\s+[\w$]+(?:\s*<[^{}]{0,200}>)?\s*=|declare\s+(?:module|namespace|global)\b[^{};]{0,200})\s*$/;
 const NESTED_TYPE_HEAD_RE = /(?:[:|&<,(]|=>)\s*$/;
 
 function insideTypeDeclaration(s        , at        )          {
@@ -665,7 +665,7 @@ function singleSecretPatterns()                                 {
 }
 
 function printableBase64(lit        )                {
-  const body = lit.replace(/=+$/, '');
+  const body = lit.replace(/(?<!=)=+$/, '');
   if (body.length % 4 === 1) return null;
   const plain = Buffer.from(body.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('latin1');
   if (plain.length < 16) return null;
@@ -805,13 +805,13 @@ export function scanSecrets(text                           , opts               
     const key = m[1];
     const quoted = m[2] !== undefined;
     const raw = (quoted ? m[3] : m[4]) ?? '';
-    const value = (quoted ? raw : raw.replace(/[.,;:]+$/, '')).replace(/[=]{1,64}$/, '');
+    const value = (quoted ? raw : raw.replace(/(?<![.,;:])[.,;:]+$/, '')).replace(/[=]{1,64}$/, '');
     const at = (m.index ?? 0) + m[0].lastIndexOf(raw);
     if (overlaps(at, at + value.length)) continue;
     if (!SECRET_KEY_RE.test(key)) continue;
     if (PUBLIC_IDENTIFIER_LEAF.has(keyLeaf(key))) continue;
     if (quoted && /^token$/i.test(key) && SUBSTITUTION_TAG_RE.test(s.slice(Math.max(0, (m.index ?? 0) - 600), m.index ?? 0))) continue;
-    if (PASSWORD_MANAGER_KEY_RE.test((/\d+$/.exec(s.slice(Math.max(0, (m.index ?? 0) - 6), m.index ?? 0))?.[0] ?? '') + key)) continue;
+    if (PASSWORD_MANAGER_KEY_RE.test((/(?<!\d)\d+$/.exec(s.slice(Math.max(0, (m.index ?? 0) - 6), m.index ?? 0))?.[0] ?? '') + key)) continue;
 
     if (!quoted && !ENV_VAR_KEY_RE.test(key) && !SECRET_LEAF_KEY_RE.test(key)) continue;
     const bare = quoted ? raw : raw.replace(UNARY_PREFIX_RE, '').replace(/!(?=[,;)]?$)/, '');
@@ -833,7 +833,7 @@ export function scanSecrets(text                           , opts               
     const ent = shannonEntropy(value);
     if (ent < (isHex ? ENTROPY_MIN_HEX : ENTROPY_MIN_MIXED)) continue;
     if (inExampleComment(s, at)) continue;
-    if (/^[A-Z][A-Z0-9_]{2,}(?:\s*[,;| ]\s*[A-Z][A-Z0-9_]{2,})+$/.test(value) || identifierList(value)) continue;
+    if (/^[A-Z][A-Z0-9_]{2,}(?:(?:\s*[,;|]|[^\S ]*[ ])\s*[A-Z][A-Z0-9_]{2,})+$/.test(value) || identifierList(value)) continue;
     if (publicByDesignValue(key, value, s, at, cookie) || canary(value) || builtIn(at, key) || (loopbackCommand(s, at) && inCi())) continue;
     if (!INSIDE_URL_RE.test(s.slice(Math.max(0, at - 400), at)) && (published ??= urlPublishedValues(s)).has(value)) continue;
     if (!quoted && insideTypeDeclaration(s, m.index ?? 0)) continue;

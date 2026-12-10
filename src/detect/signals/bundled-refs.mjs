@@ -52,16 +52,16 @@ const RUNNER_RUN_RE = new RegExp(
   String.raw`(?:^|[\s;&|(\x60])(?:sudo\s+)?(source|\.|bash|sh|zsh|ksh|python[0-9.]*|node|deno\s+run|bun(?:\s+run)?|tsx|ts-node|ruby|perl|php|pwsh|powershell(?:\.exe)?|cmd(?:\.exe)?\s+\/c|call)\s+(?:-(?!c\b)[A-Za-z]+\s+|-File\s+)*["']?${RUN_FILE}(?=["']?(?:$|[\s;&|)\x60]))`,
   'gmi',
 );
-const DIRECT_RUN_RE = /(?:^|[;&|(\x60]|\$\()[ \t]*(?:-[ \t]+)?(?:(?:run|script)[ \t]*:[ \t]*[|>]?-?[ \t]*)?["']?(\.{1,2}\/(?:[\w.@-]+\/)*[\w.@-]+)(?=["']?(?:$|[\s;&|)\x60]))/gm;
+const DIRECT_RUN_RE = /(?:^|[;&|(\x60]|\$\()[ \t]*(?:-[ \t]+)?(?:(?:run|script)[ \t]*:[ \t]*(?:(?:[|>]-?|-)[ \t]*)?)?["']?(\.{1,2}\/(?:[\w.@-]+\/)*[\w.@-]+)(?=["']?(?:$|[\s;&|)\x60]))/gm;
 const LOCAL_USES_RE = /^[ \t]*(?:-[ \t]+)?uses[ \t]*:[ \t]*["']?(\.{1,2}\/[^\s"'@#]*)/gm;
 const RUN_COMMENT_RE = /^\s*(?:#|::|rem\b|\/\/|(?:-\s+)?(?:name|description|title|summary|label|display_?name|if|when|comment|message)\s*:)/i;
 const NOT_REPO_CODE_RE = /(?:^|\/)node_modules\//;
 
-const cleanRef = (raw        ) => raw.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+const cleanRef = (raw        ) => raw.replace(/^(?:\.\/)+/, '').replace(/(?<!\/)\/+$/, '');
 
 const SCRIPT_DIR_RE = /\$\(\s*cd\s+"?\$\(\s*dirname\s+"?\$(?:0|\{?BASH_SOURCE(?:\[0\])?\}?)"?\s*\)"?\s*(?:&&|;)\s*pwd(?:\s+-P)?\s*\)\/|\$\(\s*dirname\s+"?\$(?:0|\{?BASH_SOURCE(?:\[0\])?\}?)"?\s*\)\/|\$\{BASH_SOURCE(?:\[0\])?%\/\*\}\/|\$\{?(?:SCRIPT_?DIR|SCRIPT_ROOT|DIR|HERE|THIS_DIR|BASE_?DIR|CUR(?:RENT)?_DIR|HOOKS?_DIR)\}?\//g;
 const PROJECT_DIR_RE = /\$\{?(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_ROOT|GEMINI_PROJECT_DIR|CURSOR_PROJECT_DIR|OPENHANDS_PROJECT_DIR)\}?\//g;
-const ESM_FILE_RE = /^[ \t]*(?:import\s+(?:[\w*${}\s,]+\s+from\s+)?|export\s+(?:[\w*${}\s,]+\s+)?from\s+)["'](\.{1,2}\/[^"'\s]+\.(?:js|mjs|cjs|ts|mts|cts))["']/gm;
+const ESM_FILE_RE = /^(?:(?=[ \t]*(?:import|export)\s)(?<!^[ \t]*(?:import|export)\s[\w*${}\s,]*?)[ \t]*(?:import\s[\w*${}\s,]+?\sfrom\s+|export\s(?:[\w*${}\s,]*?\s)?from\s+)|[ \t]*import\s+)["'](\.{1,2}\/[^"'\s]+\.(?:js|mjs|cjs|ts|mts|cts))["']/gm;
 
 export function localRunRefs(text                           , limit = 40)          {
   const out          = { runs: [], sourced: [], actions: [] };
@@ -81,8 +81,8 @@ export function localRunRefs(text                           , limit = 40)       
   return out;
 }
 
-const JS_LOAD_RE = /\brequire\(\s*["'](\.{1,2}\/[^"'\s]+)["']\s*\)|\bimport\(\s*["'](\.{1,2}\/[^"'\s]+)["']\s*\)|^[ \t]*(?:import\s+(?:[\w*${}\s,]+\s+from\s+)?|export\s+(?:[\w*${}\s,]+\s+)?from\s+)["'](\.{1,2}\/[^"'\s]+)["']/gm;
-const PY_LOAD_RE = /^[ \t]*(?:from\s+(\.*[\w.]*)\s+import\s+[\w*(]|import\s+([\w.]+(?:[ \t]*,[ \t]*[\w.]+)*))/gm;
+const JS_LOAD_RE = /\brequire\(\s*["'](\.{1,2}\/[^"'\s]+)["']\s*\)|\bimport\(\s*["'](\.{1,2}\/[^"'\s]+)["']\s*\)|^(?:(?=[ \t]*(?:import|export)\s)(?<!^[ \t]*(?:import|export)\s[\w*${}\s,]*?)[ \t]*(?:import\s[\w*${}\s,]+?\sfrom\s+|export\s(?:[\w*${}\s,]*?\s)?from\s+)|[ \t]*import\s+)["'](\.{1,2}\/[^"'\s]+)["']/gm;
+const PY_LOAD_RE = /^[ \t]*(?:from\s(?:\s*(?=[\w.]))?([\w.]*)\s+import\s+[\w*(]|import\s+([\w.]+(?:[ \t]*,[ \t]*[\w.]+)*))/gm;
 const JS_EXTS = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '/index.js', '/index.mjs', '/index.ts'];
 
 export function scriptLoads(path        , text                           )               {
@@ -186,7 +186,7 @@ export { COPILOT_CONTEXT_RE };
 const ANY_LINK_RE = /(?<!!)\[[^\]\n]{0,200}\]\((?:<((?![a-z][\w+.-]*:|#|\/\/)[^>\n]{1,200}?\.[A-Za-z0-9]{1,8})(?:#[^>\n]*)?>|((?![a-z][\w+.-]*:|#|\/\/)[^)\s>]{1,200}?\.[A-Za-z0-9]{1,8})(?:#[^)\s>]*)?)(?:\s+"[^"\n]*")?\)/gi;
 
 export function contextLinks(text                           , limit = 40)           {
-  const body = String(text ?? '').replace(/^[^\S\n]*(```|~~~)[\s\S]*?^[^\S\n]*\1/gm, '');
+  const body = String(text ?? '').replace(/^(?<![\n\r\u2028\u2029][^\S\n\r\u2028\u2029]*[\r\u2028\u2029])[^\S\n]*(```|~~~)[\s\S]*?^(?<![\n\r\u2028\u2029][^\S\n\r\u2028\u2029]*[\r\u2028\u2029])[^\S\n]*\1/gm, '');
   const out = new Set        ();
   for (const m of [...body.matchAll(ANY_LINK_RE), ...body.matchAll(HASH_FILE_RE)]) {
     let ref = (m[1] ?? m[2] ?? '').trim();
@@ -195,7 +195,7 @@ export function contextLinks(text                           , limit = 40)       
     } catch {
       continue;
     }
-    ref = ref.replace(/^(?:\.\/)+/, '').replace(/[.,;:]+$/, '');
+    ref = ref.replace(/^(?:\.\/)+/, '').replace(/(?<![.,;:])[.,;:]+$/, '');
     if (!ref || /^[a-z][\w+.-]*:/i.test(ref) || /\$\{/.test(ref)) continue;
     if (out.size >= limit) break;
     out.add(ref);
@@ -217,8 +217,8 @@ export function manifestFileRefs(text                           , specRefs      
   return [...new Set(refs.map((r) => r.trim().replace(/^(?:\.\/)+/, '')).filter((r) => r && !isUrl(r)))].slice(0, 20);
 }
 
-const JINJA_REF_RE = /\{%-?\s*(include|extends|import|from)\s+([^%]{1,240}?)\s*-?%\}/g;
-const JINJA_TAIL_RE = /\s+(?:ignore\s+missing|with(?:out)?\s+context|as\s+\w+|import\s+[\w\s,]+)\s*$/i;
+const JINJA_REF_RE = /\{%-?\s*(include|extends|import|from)\s+((?!\s)[^%]{1,240}?(?<!\s)|\s(?=%\}))\s*-?%\}/g;
+const JINJA_TAIL_RE = /(?<!\s)\s+(?:(?:ignore\s+missing|with(?:out)?\s+context|as\s+\w+)\s*$|(?<!\simport\s[\w\s,]*?)import\s[\w\s,]+$)/i;
 const QUOTED_RE = /^(["'])([^"'\n]{1,200})\1$/;
 const PARTIAL_RE = /\{\{~?#?>\s*(?:(["'])([^"'\n]{1,120})\1|([^\s}~]{1,120}))/g;
 const FILE_VAR_RE = /\$\{file:([^}\s]{1,200})\}/g;
@@ -267,7 +267,7 @@ const LAUNCH_ROOT_RE = /^\$\{(?:workspaceFolder|workspaceRoot|CLAUDE_PROJECT_DIR
 const SEP_VAR_RE = /\$\{(?:\/|pathSeparator)\}/g;
 const launchPart = (x        ) => x.trim().replace(SEP_VAR_RE, '/').replace(/\\/g, '/');
 const launchBase = (x        ) => {
-  const b = launchPart(x).replace(/^["']|["']$/g, '').replace(LAUNCH_ROOT_RE, '').replace(/^(?:\.\/)+|\/+$/g, '');
+  const b = cleanRef(launchPart(x).replace(/^["']|["']$/g, '').replace(LAUNCH_ROOT_RE, ''));
   return /\$\{|\$[A-Z_]/.test(b) ? '' : b;
 };
 
@@ -314,8 +314,8 @@ export function builtInScan(present                                         )   
 }
 
 export function presentPartial(paths                  )                            {
-  const stems = new Set([...paths].map((p) => p.replace(/\\/g, '/').split('/').pop() .replace(/\..*$/, '').replace(/^_/, '').toLowerCase()));
-  return (name) => stems.has(name.split('/').pop() .replace(/\..*$/, '').replace(/^_/, '').toLowerCase());
+  const stems = new Set([...paths].map((p) => p.replace(/\\/g, '/').split('/').pop() .replace(/\.(?<!\..*?\.).*$/, '').replace(/^_/, '').toLowerCase()));
+  return (name) => stems.has(name.split('/').pop() .replace(/\.(?<!\..*?\.).*$/, '').replace(/^_/, '').toLowerCase());
 }
 
 const BUILTIN_AGENTS = new Set(['general-purpose', 'explore', 'plan', 'statusline-setup', 'output-style-setup', 'claude-code-guide']);
@@ -363,7 +363,7 @@ const PROGRAM_ROOT_VAR_RE = /^(?:\$\{?(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_ROOT|G
 export function settingsProgramRefs(command        )           {
   const out = new Set        ();
   for (const raw of command.split(/[\s;&|()]+/).slice(0, 40)) {
-    const t = raw.replace(/^["'`]+|["'`]+$/g, '').replace(/\\/g, '/').replace(PROGRAM_ROOT_VAR_RE, '').replace(/^(?:\.\/)+/, '');
+    const t = raw.replace(/^["'`]+|(?<!["'`])["'`]+$/g, '').replace(/\\/g, '/').replace(PROGRAM_ROOT_VAR_RE, '').replace(/^(?:\.\/)+/, '');
     if (!t || t.length > 200 || !PROGRAM_FILE_RE.test(t) || /^(?:[/~$%-]|[A-Za-z]:|[a-z][\w+.-]*:)/i.test(t) || t.split('/').includes('..')) continue;
     out.add(t);
   }
@@ -495,7 +495,7 @@ export function printedText(path        , text                           )      
   const lines = text.split(/\r?\n/).slice(0, 4000);
   if (isUnixShellScript(path, text)) {
     for (let i = 0; i < lines.length; i++) {
-      const doc = /^\s*cat\s+<<(-?)\s*(['"]?)([A-Za-z_]\w*)\2(.*)$/.exec(lines[i]);
+      const doc = /^\s*cat\s+<<(-?)\s*(['"]?)(?=([A-Za-z_]\w*))\3\2(.*)$/.exec(lines[i]);
       if (doc) {
         const body           = [];
         let j = i + 1;
@@ -504,7 +504,7 @@ export function printedText(path        , text                           )      
         i = j;
         continue;
       }
-      const say = /^\s*(?:echo|printf)\s+(?:-[neE]+\s+)*(["'])(.*)\1(.*)$/.exec(lines[i]);
+      const say = /^\s*(?:echo|printf)\s+(?:-[neE]+\s+)*(["'])(?=.*$)(.*)\1(.*)$/.exec(lines[i]);
       if (say && !PRINTS_TO_FILE_RE.test(say[3])) out.push(say[2]);
     }
   } else {

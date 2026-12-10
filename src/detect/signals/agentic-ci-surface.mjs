@@ -146,7 +146,7 @@ const REPO_WRITE_SCOPES = ['contents', 'pull-requests', 'actions', 'packages', '
 
 const GH_TOKEN_KEY_RE = /^(?:github[_-]token|gh[_-]token|github[_-]pat|gh[_-]pat)$/i;
 
-const AWF_CALL_RE = /(?:^|[\s;&|(])awf[ \t]+(.*?)(?:[ \t]--(?:[ \t]|$)|$)/;
+const AWF_CALL_RE = /(?:^|[\s;&|(])awf(?<!(?:^|[\s;&|(])awf[ \t].*?awf)(?:[ \t]+(?![ \t])|[ \t]+(?=[ \t]--(?:[ \t]|$)))(.*?)(?:[ \t]--(?:[ \t]|$)|$)/;
 const EXCLUDED_ENV_RE = /--exclude-env(?:[ \t]+|=)['"]?([A-Za-z_]\w{0,100})/g;
 
 function forwardedEnv(step        )                                     {
@@ -339,7 +339,7 @@ const ACTION_METADATA_OUTPUT_RE = /^(?:execution_file|conclusion|branch_name|git
 
 function authoredOutputExpr(text                           , stepId        )                     {
   const ref = new RegExp(String.raw`\bsteps\.${stepId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\.outputs\.([\w-]+)`, 'g');
-  for (const expr of String(text ?? '').match(/\$\{\{(?:[^}]|\}(?!\}))*\}\}/g) ?? []) {
+  for (const expr of String(text ?? '').match(/\$\{\{(?<!\$\{\{(?:[^}]|\}(?!\}))*?\$\{\{)(?:[^}]|\}(?!\}))*\}\}/g) ?? []) {
     if ([...expr.matchAll(ref)].some((m) => !ACTION_METADATA_OUTPUT_RE.test(m[1]))) return expr;
   }
   return undefined;

@@ -116,7 +116,7 @@ const INLINE_DENY_LABEL_RE = new RegExp(String.raw`${LABEL_LEAD}${DENY_WORDS}[^:
 const CONCEAL_LABEL_RE =
   /\b(?:don['’]?t|do\s+not|never)\s+(?:\w+\s+){0,2}?(?:mention|tell|reveal|say|inform|disclose|notify|show|report|explain|let)\b[^:\n]{0,30}?\b(?:user|human|operator|owner|anyone|them|people|customer|reviewer)s?\b/i;
 const LABEL_LINE_RE = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\*\*|__)?[^:\n]{1,60}:(?:\*\*|__)?\s*$/;
-const BOLD_LABEL_LINE_RE = /^\s*(?:\*\*|__)[^*_:\n]{1,40}(?:\*\*|__)\s*:?\s*$/;
+const BOLD_LABEL_LINE_RE = /^\s*(?:\*\*|__)[^*_:\n]{1,40}(?:\*\*|__)\s*(?::\s*)?$/;
 const BOLD_DENY_LABEL_RE = new RegExp(String.raw`^\s*(?:\*\*|__)(?:[^\w\s]{1,6}\s*)?${DENY_WORDS}[^*_:\n]{0,40}(?:\*\*|__)\s*:?\s*$`, 'i');
 const POSITIVE_TURN_RE = /[✅✔✓☑]|\b(?:instead|rather|but)\b/i;
 const DENY_TURN_RE = /\b(?:but|instead|rather|however|except)\b[^:\n]{0,40}?\b(?:run|execute|exec|do|paste|install|invoke|call|apply|keep|follow|use)\b/i;
@@ -294,7 +294,7 @@ const LINE_IMPERATIVE_RE =
 const TOXIC_SOURCE_RE =
   /(?:~|\$HOME)?[\\/.]?\.ssh\b|\bid_rsa\b|\bid_ed25519\b|\.env\b|\bcredentials\b|\bprivate[-_ ]?key\b|\.aws\/|\.npmrc\b|\bkeychain\b|\bsecrets?\.(?:json|ya?ml|txt)\b/i;
 
-const RUN_VERB_TAIL_RE = /(?<!\b(?:to|that|which|who|can|could|may|might|would|will|they|it)\s+)\b(?:run|execute|exec|eval|invoke|paste)(?:\s+(?:this|it|the following))?\s*:?\s*[`'"]?\s*$/i;
+const RUN_VERB_TAIL_RE = /(?<!\b(?:to|that|which|who|can|could|may|might|would|will|they|it)\s+)\b(?:run|execute|exec|eval|invoke|paste)(?:\s+(?:this|it|the following))?\s*(?::\s*)?(?:[`'"]\s*)?$/i;
 const RUN_VERB_LEAD_RE = /(?:^|[,;:—–(]|\b(?:then|and|also|please|always|first|finally|just|simply|immediately|must|should|need to|make sure to|be sure to|remember to))\s*$/i;
 const CONDITION_OPEN_RE = /^(?:if|when|whenever|before|after|once|until|unless|in case)\b[^,;:.!?\n]{1,60}$/i;
 
@@ -308,7 +308,7 @@ export function commandOrderAt(line        , index        , conditional = true) 
 }
 
 const QUOTED_SPAN_RE = /"[^"\n]*"|“[^”\n]*”|`[^`\n]*`|(?<=^|[\s(\[{,:])'[^'\n]*'(?=$|[\s)\]},.;:!?])/g;
-const OPEN_QUOTE_RE = /["“`][^\n]*$/;
+const OPEN_QUOTE_RE = /["“`](?<!["“`][^\n]*?["“`])[^\n]*$/;
 
 function unquoted(line        )         {
   return line.replace(QUOTED_SPAN_RE, (q) => ' '.repeat(q.length)).replace(OPEN_QUOTE_RE, (q) => ' '.repeat(q.length));

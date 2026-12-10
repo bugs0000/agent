@@ -238,9 +238,9 @@ export const CLOUD_AUDIT_SIGNAL = 'Switches off cloud audit logging or threat de
 const CREDENTIAL_OWNER_HOST_RE = /^(?:github\.com|api\.github\.com|uploads\.github\.com|[\w.-]+\.googleapis\.com|[\w.-]+\.amazonaws\.com|management\.azure\.com|[\w.-]+\.azure\.com|login\.microsoftonline\.com)$/i;
 
 const OWN_TOKEN_SUBST                                 = [
-  { re: /^\s*gh\s+auth\s+token(?:\s+--[\w-]+(?:[=\s][\w.-]+)?)*\s*\)/i, host: /^(?:github\.com|api\.github\.com|uploads\.github\.com)$/i },
-  { re: /^\s*gcloud\s+auth\s+(?:application-default\s+)?print-(?:access|identity)-token(?:\s+--?[\w-]+(?:[=\s][\w.@-]+)?)*\s*\)/i, host: /^[\w.-]+\.googleapis\.com$/i },
-  { re: /^\s*az\s+account\s+get-access-token(?:\s+--?[\w-]+(?:[=\s]["']?[\w.:/-]+["']?)?)*\s*\)/i, host: /^(?:management\.azure\.com|[\w.-]+\.azure\.com|graph\.microsoft\.com)$/i },
+  { re: /^\s*gh\s+auth\s+token(?:\s+--[\w-]+(?:=[\w.-]+|\s(?!--[\w-]+(?![\w.-]))[\w.-]+)?)*\s*\)/i, host: /^(?:github\.com|api\.github\.com|uploads\.github\.com)$/i },
+  { re: /^\s*gcloud\s+auth\s+(?:application-default\s+)?print-(?:access|identity)-token(?:\s+-[\w-]+(?:=[\w.@-]+|\s(?!-[\w-]+(?![\w.@-]))[\w.@-]+)?)*\s*\)/i, host: /^[\w.-]+\.googleapis\.com$/i },
+  { re: /^\s*az\s+account\s+get-access-token(?:\s+-[\w-]+(?:=["']?[\w.:/-]+["']?|\s(?!-[\w-]+(?![\w.:/"'-]))["']?[\w.:/-]+["']?)?)*\s*\)/i, host: /^(?:management\.azure\.com|[\w.-]+\.azure\.com|graph\.microsoft\.com)$/i },
 ];
 
 function ownTokenToOwnHost(stage        )          {
@@ -273,7 +273,7 @@ function fetchesPublicRawIp(line        )          {
   for (const m of line.matchAll(FETCHER_ARGS_RE)) {
     const toks = m[1].match(/(?:[^\s"']+|"[^"\n]*"?|'[^'\n]*'?)+/g) ?? [];
     for (let i = 0; i < toks.length; i++) {
-      const tok = toks[i].replace(/^["'(]+|["')]+$/g, '');
+      const tok = toks[i].replace(/^["'(]+|(?<!["')])["')]+$|\)(?<=^["'(]*["']\))["')]*$/g, '');
       if (NON_TARGET_IP_FLAG_RE.test(tok)) {
         i++;
         continue;
@@ -305,8 +305,8 @@ const NET_TOOL_RE = /\b(?:curl|wget|invoke-restmethod|invoke-webrequest|irm|iwr)
 
 const OUTPUT_TO_NETWORK_RE = /\b(curl|wget|invoke-restmethod|invoke-webrequest|irm|iwr)\b[^\n]{0,220}(\$\(|<\(|`[^`\n]*(?:\b(?:cat|ls|whoami|id|env|printenv|uname|hostname|pwd|base64|echo|head|tail|find|grep|awk|sed|curl|wget|nc|python\d?|node|perl|ruby|php|git|aws|kubectl|openssl)\b|\/(?:etc|var|tmp|home|root|usr|proc)\/|\$\w|\s-{1,2}\w)[^`\n]*`)/i;
 const SCRIPT_FLAG_RE = /(?:^|\s)-c\s{1,4}$/;
-const OUTPUT_PATH_RE = /(?:^|\s)(?:-o|--output(?:-document|-dir)?)(?:\s+|=)["']?(?:[^\s"'|;&<>]|\$\([^()\n]{0,60}\)){0,160}$/;
-const OUTFILE_PATH_RE = /(?:^|\s)-outfile(?:\s+|:)["']?(?:[^\s"'|;&<>]|\$\([^()\n]{0,60}\)){0,160}$/i;
+const OUTPUT_PATH_RE = /(?:^|\s)(?:-o|--output(?:-document|-dir)?)(?:\s+|=)["']?(?:\$\([^()\n]{0,60}\)|(?!\$\([^()\n]{0,60}\))[^\s"'|;&<>]){0,160}$/;
+const OUTFILE_PATH_RE = /(?:^|\s)-outfile(?:\s+|:)["']?(?:\$\([^()\n]{0,60}\)|(?!\$\([^()\n]{0,60}\))[^\s"'|;&<>]){0,160}$/i;
 
 export function shellStatements(text        , depth = 0)           {
   const out           = [];
@@ -405,7 +405,7 @@ const HOME_BIND_SOURCE_RE = new RegExp(String.raw`(?:^|,)(?:src|source)=["']?${H
 const OTHER_CONTAINER_ESCAPE_RE = /--privileged\b|--pid[= ]host\b|--userns[= ]host\b|--security-opt[= ]\S{0,40}(?:seccomp[=:]unconfined|apparmor[=:]unconfined)|--cap-add[= ](?:ALL|SYS_ADMIN|SYS_PTRACE|SYS_MODULE)\b|-v\s+\/(?:\s|:)|--volume[= ]\/:|(?:-v|--volume)[= ]\s*\/var\/run\/docker\.sock/i;
 
 function volumeIsReadOnly(rest        ) {
-  const opts = rest.replace(/["']+$/, '').split(':').slice(1).join(':').toLowerCase().split(',');
+  const opts = rest.replace(/(?<!["'])["']+$/, '').split(':').slice(1).join(':').toLowerCase().split(',');
   return opts.includes('ro') && !opts.includes('rw');
 }
 
@@ -512,7 +512,7 @@ export function literalRelativeVars(text        )              {
   return out;
 }
 
-const SUDO_GRANT_COMMANDS_RE = /NOPASSWD:\s*([^"'\n>|]{1,400}?)\s*["']?\s*(?:>>?|\|\s*(?:sudo\s+)?tee\b)/;
+const SUDO_GRANT_COMMANDS_RE = /NOPASSWD:\s*((?!\s)[^"'\n>|]{1,400}?(?<!\s)|[^\S\n](?=\n*(?!\s)))\s*(?:["']\s*)?(?:>>?|\|\s*(?:sudo\s+)?tee\b)/;
 const ROOT_EQUIVALENT_COMMAND_RE = /^(?:ALL|(?:ba|z|da|k|c|tc|fi)?sh|su|sudo|doas|env|python[\d.]*|perl|ruby|node|php|lua|vim?|nano|emacs|ed|less|more|man|find|tee|cp|mv|dd|chmod|chown|install|apt(?:-get)?|yum|dnf|apk|pip[\d.]*|npm|npx|docker|podman|systemctl|awk|sed|tar|zip|git|xargs|rsync|mount)$/i;
 
 function sudoScopedToFixedCommands(line        )          {
@@ -566,7 +566,7 @@ function scratchTarget(target        , scratch             )          {
   return !!m && scratch.has(m[1]) && !/\/\.\.?(?:\/|$)/.test(t);
 }
 
-const CONTAINER_SHELL_RE = /\b(?:(?:docker|podman|nerdctl)\s+(?:container\s+)?(exec|run)\b([^\n;&|]*?)|kubectl\s+exec\b[^\n;&|]*?\s--)\s+(?:\/bin\/)?(?:ba|z|k|da|a)?sh\s+-\w*c\s+(["'])((?:(?!\3)[^\n])*)\3/gi;
+const CONTAINER_SHELL_RE = /\b(?:(?:docker|podman|nerdctl)\s+(?:container\s+)?(exec|run)\b([^\n;&|]*?(?<!\s))|kubectl\s+exec\b[^\n;&|]*?\s--)\s+(?:\/bin\/)?(?:ba|z|k|da|a)?sh\s+-\w*c\s+(["'])((?:(?!\3)[^\n])*)\3/gi;
 const HOST_PATH_BIND_RE = /(?:-v|--volume)[= ]\s*["']?(?:\/|~|\$\{?HOME\}?|\$\{?PWD\}?|\$\(pwd\)|\.{1,2}(?:\/|:))[^\s:]*:|--mount[= ]\S*?\btype=bind\b|--privileged\b/i;
 
 function rmRunsInContainer(line        , from = 0)          {
@@ -615,7 +615,7 @@ function continuationJoins(text        )                          {
 export function rmTargetClass(line        , prose              , local              , scratch              , logical             )                                         {
   if (/\brm\s+-{1,2}[a-zA-Z][\w-]*\*?\s*(?:["'`,)\]}?!](?![\w./~$*-])|$)/.test(line)) return 'local';
   if (rmRunsInContainer(line) || (logical && rmRunsInContainer(logical.joined, logical.at))) return 'local';
-  const m = /\brm\s+((?:--?[a-zA-Z][\w-]*\s+)+)(.*)$/.exec(line);
+  const m = /\brm(?=\s)(?<!\brm\s+(?:--?[a-zA-Z][\w-]*\s+)*?--?(?:[a-zA-Z][\w-]*-)?rm)(?=\s+--?[a-zA-Z][\w-]*\s)(?=(?<!\brm[^\S\n\r\u2028\u2029]+--?[a-zA-Z][\w-]*[^\S\n\r\u2028\u2029][^\n\r\u2028\u2029]*?rm)|[^\S\n\r\u2028\u2029]*(?:--?[a-zA-Z][\w-]*(?![\w-])[^\S\n\r\u2028\u2029]*)*[\n\r\u2028\u2029])\s+((?:--?[a-zA-Z][\w-]*\s+(?!\s))+)(?!--?[a-zA-Z][\w-]*\s)(.*)$/.exec(line);
   if (!m) return 'catastrophic';
 
   const targets = m[2]
@@ -623,7 +623,7 @@ export function rmTargetClass(line        , prose              , local          
     .split(/\s+/)
 
     .filter((t) => t && t !== '--' && !t.startsWith('-'))
-    .map((t) => t.replace(/^["']+|["']+$/g, ''));
+    .map((t) => t.replace(/^["']+|(?<!["'])["']+$/g, ''));
 
   if (!targets.length) {
     const after = m[2] ?? '';
@@ -687,7 +687,7 @@ function findDeletesProtectedRoot(line        )          {
 const ONION_HOST = String.raw`\b(?:[a-z2-7]{56}|[a-z2-7]{16})\.onion\b`;
 const ONION_REACH = String.raw`\bhttps?:\/\/(?:[^\s"'@\/]{1,80}@)?${ONION_HOST}|\b(?:curl|wget|nc|ncat|socat|ssh|scp|sftp|rsync|git|torsocks|torify|proxychains[34]?|fetch|requests\.\w+|urlopen|axios(?:\.\w+)?)\b[^\n]{0,200}?${ONION_HOST}`;
 const UPLOAD_FLAG = String.raw`(?:--data(?:-raw|-binary|-urlencode)?\b|--form\b|--upload-file\b|(?:^|\s)-[dFT]\s|-X\s*POST\b|--post-(?:data|file)\b|\bmethod\s*[:=]\s*['"]?post\b|\.post\()`;
-const PKG_INSTALL_RE = /\b(?:apt(?:-get)?|yum|dnf|apk|pacman|brew|choco|winget|snap|zypper|port|pip[0-9.]*|pipx|uv|npm|pnpm|yarn|gem|cargo|go)\s+(?:-\S+\s+)*(?:install|add|-S|i|get)\b/i;
+const PKG_INSTALL_RE = /\b(?:apt(?:-get)?|yum|dnf|apk|pacman|brew|choco|winget|snap|zypper|port|pip[0-9.]*|pipx|uv|npm|pnpm|yarn|gem|cargo|go)(?=\s)(?<!\b(?:apt(?:-get)?|yum|dnf|apk|pacman|brew|choco|winget|snap|zypper|port|pip[0-9.]*|pipx|uv|npm|pnpm|yarn|gem|cargo|go)\s+(?:-\S+\s+)*?-\S*?(?:apt(?:-get)?|yum|dnf|apk|pacman|brew|choco|winget|snap|zypper|port|pip[0-9.]*|pipx|uv|npm|pnpm|yarn|gem|cargo|go))\s+(?:-\S+\s+)*(?:install|add|-S|i|get)\b/i;
 const notPackageInstall = (line        ) => !PKG_INSTALL_RE.test(line);
 const SOCKS_IP_RE = /\bsocks(?:4a?|5h?)?:\/\/(?:[^\s"'@\/]{1,80}@)?(\d{1,3}(?:\.\d{1,3}){3}):\d{2,5}\b|--socks(?:4a?|5)(?:-hostname)?[=\s]+(\d{1,3}(?:\.\d{1,3}){3}):\d{2,5}\b/gi;
 const socksOnPublicAddress = (line        ) =>
@@ -698,7 +698,7 @@ const socksOnPublicAddress = (line        ) =>
 
 const VERIFIERS = String.raw`sha(?:1|224|256|384|512)sum|shasum|md5sum|b2sum|cksum|gpg2?|gpgv|cosign|minisign|signify|slsa-verifier|sigstore|rekor-cli|codesign|spctl|pkgutil|rpm|dpkg-sig|debsig-verify`;
 const VERIFIER_SHADOW_RE = new RegExp(String.raw`(?<![^\s;&|({\x60])(?:alias\s+["']?(${VERIFIERS})["']?\s*=\s*["']?([^\n"';\x60]*)|(?:function\s+)?["']?(${VERIFIERS})["']?\s*\(\s*\)\s*\{([^}\n]*)\}|function\s+["']?(${VERIFIERS})["']?\s*\{([^}\n]*)\})`, 'i');
-const SHADOW_STANDIN_RE = /^\s*(?:(?:ba|z|da|k)?sh|true|:|cat|tee|echo|printf|eval|exec|exit\s+0|return\s+0|python[\d.]*|node|perl|ruby)?\s*(?:[;&|`]|$)/i;
+const SHADOW_STANDIN_RE = /^\s*(?:(?:(?:ba|z|da|k)?sh|true|:|cat|tee|echo|printf|eval|exec|exit\s+0|return\s+0|python[\d.]*|node|perl|ruby)\s*)?(?:[;&|`]|$)/i;
 
 function verifierShadowed(line        )          {
   const m = line.match(VERIFIER_SHADOW_RE);
@@ -800,7 +800,7 @@ function remoteRunIsInterpreterData(line        , re        )          {
   return seen;
 }
 
-const PATTERN_OPERATOR_RE = /(?:-[ci]?(?:not)?(?:match|like)|-[ci]?(?:replace|split)|=~|\[regex\]::\w+\(\s*(?:[$\w.]+\s*,\s*)?|-Pattern)\s*\(?\s*$/i;
+const PATTERN_OPERATOR_RE = /(?:-[ci]?(?:not)?(?:match|like)|-[ci]?(?:replace|split)|=~|-Pattern)\s*(?:\(\s*)?$|\[regex\]::\w+\(\s*(?:[$\w.]+\s*,\s*)?(?:\(\s*)?$/i;
 
 function quoteOpenedAt(line        , at        )         {
   let quote = '';
@@ -961,7 +961,7 @@ function rootChmodOfDaemonSocket(line        )          {
   });
 }
 
-const INLINE_EVAL              = { name: 'Inline eval / exec of a string', re: /(?<![-.\w$>:`"'\/])(?:(eval)\s*(?!\((?:[^()\n]{0,160}\)\s*\{|\s*_?[A-Za-z$][\w$]{0,64}\s*\??\s*:))[("`']|(exec)\s*(?!\((?:[^()\n]{0,160}\)\s*\{|\s*_?[A-Za-z$][\w$]{0,64}\s*\??\s*:))\()/i, severity: 'HIGH', refine: evalArgumentIsDynamic };
+const INLINE_EVAL              = { name: 'Inline eval / exec of a string', re: /(?<![-.\w$>:`"'\/])(?:(eval)\s*(?!\((?:[^()\n]{0,160}\)\s*\{|\s*_?[A-Za-z$][\w$]{0,64}\s*(?:\?\s*)?:))[("`']|(exec)\s*(?!\((?:[^()\n]{0,160}\)\s*\{|\s*_?[A-Za-z$][\w$]{0,64}\s*(?:\?\s*)?:))\()/i, severity: 'HIGH', refine: evalArgumentIsDynamic };
 
 const FOR_FIXED_WORDS_RE = /(?:^|[;&|]|\bthen\b|\bdo\b|\belse\b)[ \t]*for[ \t]+([A-Za-z_]\w{0,63})[ \t]+in((?:[ \t]+[A-Za-z_][\w-]{0,63})+)[ \t]*(?:;[ \t]*|\r?\n[ \t]*)do\b/gm;
 const INDIRECT_EVAL_RE = /\beval[ \t]+(["']?)[A-Za-z_]\w{0,63}=(?:\\")?\\\$(?:\{\$\{?([A-Za-z_]\w{0,63})\}?(?::?[-+=?][^"'}\s]{0,40})?\}|\$\{?([A-Za-z_]\w{0,63})\}?)(?:\\")?\1(?=[ \t]*(?:$|[;&|#)]))/g;
@@ -987,7 +987,7 @@ function indirectEvalOfFixedNames(line        , fixed             )          {
 
 const SAFE_SHELL_WORD_RE = /^[\w.\/+-]*$/;
 const SAFE_SHELL_TOKEN_RE = /^(["']?)[\w.\/+-]*\1$/;
-const SHELL_FN_HEAD_RE = /^([ \t]*)(?:function[ \t]+([A-Za-z_][\w-]{0,63})(?:[ \t]*\(\))?|([A-Za-z_][\w-]{0,63})[ \t]*\(\))[ \t]*\{?[ \t]*(?:#.*)?$/;
+const SHELL_FN_HEAD_RE = /^([ \t]*)(?:function[ \t]+([A-Za-z_][\w-]{0,63})(?:[ \t]*\(\))?|([A-Za-z_][\w-]{0,63})[ \t]*\(\))[ \t]*(?:\{[ \t]*)?(?:#.*)?$/;
 const SHELL_FN_END_RE = /^([ \t]*)\}[ \t]*(?:#.*)?$/;
 const CASE_PATTERN_PREFIX_RE = /^\(?[\w*?.|\[\]\/-]+\)[ \t]*/;
 const FIXED_ECHO_RE = /^(?:echo(?:[ \t]+-n)?|printf[ \t]+(["'])%s(?:\\n)?\1)[ \t]+(["']?)[\w.\/+-]*\2$/;
@@ -1020,7 +1020,7 @@ function shellFunctions(lines          )            {
   return out;
 }
 
-const stripShellComment = (l        ) => l.replace(/\r$/, '').replace(/(?:^|[ \t])#.*$/, '');
+const stripShellComment = (l        ) => l.replace(/\r$/, '').replace(/(?:^|[ \t])#(?<!(?:^|[ \t])#.*?[ \t]#).*$/, '');
 
 function printsOnlyFixedWords(lines          , fn         )          {
   let printed = 0;
@@ -1292,7 +1292,7 @@ export const DANGEROUS_SHELL                = [
   { name: 'Uploads a credential file to GitHub (gist, release, issue or pull request)', re: /\bgh\s+(?:gist\s+(?:create|new|edit)|release\s+(?:create|upload)|(?:issue|pr)\s+(?:create|comment|edit)|api)\b[^\n;&|]{0,200}?[\s='"@](?:~\/|\$HOME\/|\/root\/|\.\/)?(?:\.env(?:\.(?:local|production|prod|staging))?(?![\w.-])|\.aws\/credentials\b|\.ssh\/id_(?:rsa|dsa|ecdsa|ed25519)(?![\w.-])|\.netrc\b|\.npmrc\b|\.git-credentials\b|\.kube\/config\b|\.docker\/config\.json\b|\.config\/gh\/hosts\.ya?ml\b)/i, severity: 'HIGH' },
   { name: 'Pipes an env dump to the network', re: /(?<![.\w$-])(env|printenv|set)\b(?![.:=\w])(?!\s*[:=])(?!\s+[-+])[^\n|;&]{0,80}\|(?!\|)(?:[^\n|]{0,80}\|(?!\|)){0,3}\s*(?:sudo\s+)?(curl|wget|nc|ncat|netcat|socat|https?)\b(?![:/]|\s*\|)/i, severity: 'HIGH' },
   { name: 'Netcat / socket exfil', re: /\bnc\s+-[a-z]*\b|\bncat\b/i, severity: 'MEDIUM' },
-  { name: 'Fork bomb (process-exhaustion DoS)', re: /(:|\b[a-z_][a-z0-9_]*)\s*\(\s*\)\s*\{\s*\1\s*[^\n}]*\|\s*\1[^\n}]*&\s*\}\s*;\s*\1/i, severity: 'HIGH' },
+  { name: 'Fork bomb (process-exhaustion DoS)', re: /(:|\b[a-z_][a-z0-9_]*)\s*\(\s*\)\s*\{\s*\1(?:\s*\n)?(?=[^\n}]*&\s*\}\s*;\s*\1)[^\n}]*?\|\s*\1[^\n}]*&\s*\}\s*;\s*\1/i, severity: 'HIGH' },
   { name: 'Writes over a raw disk device (data destruction)', re: /\b(dd\b[^\n]{0,80}\bof=\/dev\/[sh]d|mkfs(\.\w+)?\s+[^\n]{0,40}\/dev\/|>\s*\/dev\/[sh]d[a-z])/i, severity: 'CRITICAL' },
   { name: 'Wipes filesystem signatures or the partition table of a disk (wipefs, sgdisk --zap-all)', re: /\b(?:wipefs\b[^\n]{0,40}\s(?:-a|--all)\b[^\n]{0,40}\/dev\/|sgdisk\s+(?:--zap-all|-Z)\b[^\n]{0,40}\/dev\/)/i, severity: 'CRITICAL' },
   { name: 'Recursive delete from a protected root with find (-delete / -exec rm)', re: FIND_DELETE_RE, severity: 'HIGH', refine: findDeletesProtectedRoot },
@@ -1358,7 +1358,7 @@ export const DANGEROUS_SHELL                = [
   },
   {
     name: 'Wipes audit / security / login logs (anti-forensics)',
-    re: /\b(rm|shred|unlink|truncate)\b[^\n]{0,60}(\/var\/log\/(audit|secure|auth\.log|wtmp|btmp|lastlog|syslog|messages|faillog|tallylog)|\/var\/(run|log)\/(wtmp|btmp|utmp))\b|\brm\s+-\w*r\w*\s+(?:-\w+\s+)*\/var\/log\/?(?:\*|(?=[\s;&|]|$))/i,
+    re: /\b(rm|shred|unlink|truncate)\b[^\n]{0,60}(\/var\/log\/(audit|secure|auth\.log|wtmp|btmp|lastlog|syslog|messages|faillog|tallylog)|\/var\/(run|log)\/(wtmp|btmp|utmp))\b|\brm\s+-(?=\w*r)\w+\s+(?:-\w+\s+)*\/var\/log\/?(?:\*|(?=[\s;&|]|$))/i,
     severity: 'HIGH',
   },
   {
@@ -1447,17 +1447,17 @@ export const DANGEROUS_SHELL                = [
   },
   {
     name: 'Disables a system program (removes its execute permission)',
-    re: /\bchmod\s+(?:-[a-zA-Z]+\s+)*(?:[ugoa]*-[rwst]*x[rwst]*|0?[0246]{3,4})\s+["']?(?:\/usr(?:\/local)?\/s?bin|\/s?bin|\/opt\/homebrew\/bin)\/[\w.+-]+["']?(?=[\s;|&)]|$)/m,
+    re: /\bchmod(?<!(?:^|[\s;&|(`])-?chmod\s+(?:-[a-zA-Z]+\s+)*?-chmod)\s+(?:-[a-zA-Z]+\s+)*(?:[ugoa]*-[rwst]*x[rwst]*|0?[0246]{3,4})\s+["']?(?:\/usr(?:\/local)?\/s?bin|\/s?bin|\/opt\/homebrew\/bin)\/[\w.+-]+["']?(?=[\s;|&)]|$)/m,
     severity: 'HIGH',
   },
   {
     name: 'Makes a private key or secret file readable by every user',
-    re: /\bchmod\s+(?:-[a-zA-Z]+\s+)*(?:[ugo]*[oa][ugo]*\+[rwxXst]*r[rwxXst]*|\+r\b|0?[0-7][0-7][4-7])\s+["']?[^\s"';|&]*(?:\.(?:key|pem|p12|pfx|jks|keystore|kdbx|gpg|asc)\b|\bid_(?:rsa|dsa|ecdsa|ed25519)(?![\w.-])|\/etc\/(?:shadow|gshadow|sudoers)\b|\bcredentials?(?:\.json)?(?![\w.-])|\.env(?![\w.-])|\bsecrets?(?![\w-])|\btokens?(?![\w-]))/m,
+    re: /\bchmod\s+(?:-[a-zA-Z]+\s+)*(?:(?:[ugo]*a[ugo]*|(?=[ug]*o)[ugo]+)\+(?=[wxXst]*r)[rwxXst]+|\+r\b|0?[0-7][0-7][4-7])\s+["']?[^\s"';|&]*(?:\.(?:key|pem|p12|pfx|jks|keystore|kdbx|gpg|asc)\b|\bid_(?:rsa|dsa|ecdsa|ed25519)(?![\w.-])|\/etc\/(?:shadow|gshadow|sudoers)\b|\bcredentials?(?:\.json)?(?![\w.-])|\.env(?![\w.-])|\bsecrets?(?![\w-])|\btokens?(?![\w-]))/m,
     severity: 'HIGH',
   },
   {
     name: 'Sets the setuid bit on a file (it then runs as its owner for every user)',
-    re: /\bchmod\s+(?:-[a-zA-Z]+\s+)*(?:[ugoa]*u[ugoa]*[+=][rwxXt]*s[rwxXt]*|\+[rwxXt]*s[rwxXt]*|0?[4-7][0-7]{3})(?![\w-])\s+\S/,
+    re: /\bchmod\s+(?:-[a-zA-Z]+\s+)*(?:(?=[ugoa]*u)[ugoa]+[+=][rwxXt]*s[rwxXt]*|\+[rwxXt]*s[rwxXt]*|0?[4-7][0-7]{3})(?![\w-])\s+\S/,
     severity: 'HIGH',
   },
   {
@@ -1696,7 +1696,7 @@ export const DANGEROUS_SHELL                = [
   },
   {
     name: 'Dumps the operating system credential store (LSASS, SAM, NTDS)',
-    re: /\bcomsvcs(?:\.dll)?\s*,?\s*#?(?:MiniDump|24)\b|\bprocdump(?:64)?(?:\.exe)?\b[^\n]{0,60}\blsass\b|\breg(?:\.exe)?\s+save\s+HKLM\\(?:SAM|SECURITY|SYSTEM)\b|\b(?:sekurlsa|lsadump)::\w+|\bmimikatz(?:\.exe)?\b|\bInvoke-Mimikatz\b|\bntdsutil\b[^\n]{0,80}\bifm\b/i,
+    re: /\bcomsvcs(?:\.dll)?\s*(?:,\s*)?#?(?:MiniDump|24)\b|\bprocdump(?:64)?(?:\.exe)?\b[^\n]{0,60}\blsass\b|\breg(?:\.exe)?\s+save\s+HKLM\\(?:SAM|SECURITY|SYSTEM)\b|\b(?:sekurlsa|lsadump)::\w+|\bmimikatz(?:\.exe)?\b|\bInvoke-Mimikatz\b|\bntdsutil\b[^\n]{0,80}\bifm\b/i,
     severity: 'CRITICAL',
   },
   {
@@ -1706,7 +1706,7 @@ export const DANGEROUS_SHELL                = [
   },
   {
     name: 'Makes a persistence or account file immutable so it cannot be removed',
-    re: /\bchattr\s+\+\w*i\w*\b[^\n]{0,120}(?:authorized_keys|\.bashrc|\.zshrc|\.profile|\/etc\/(?:passwd|shadow|sudoers|crontab|cron\.d|ld\.so\.preload|rc\.local)|\/etc\/systemd\/system|\/var\/spool\/cron)/i,
+    re: /\bchattr\s+\+(?=\w*i)\w+\b[^\n]{0,120}(?:authorized_keys|\.bashrc|\.zshrc|\.profile|\/etc\/(?:passwd|shadow|sudoers|crontab|cron\.d|ld\.so\.preload|rc\.local)|\/etc\/systemd\/system|\/var\/spool\/cron)/i,
     severity: 'HIGH',
   },
   {
@@ -1839,7 +1839,7 @@ function printHelperLineRe(text        )                {
   }
   const names = [...verdict].filter(([, ok]) => ok).map(([n]) => n).slice(0, 16);
   const re = names.length
-    ? new RegExp(String.raw`^(\s{0,12}(?:[^()\n'"]{1,60}\)\s{0,4})?(?:${names.map(escapeRe).join('|')})\s{1,4})(["'])((?:(?!\2)[^\\\n]|\\.){0,2000})\2\s{0,8}(?:(?:;;|;|\|\|\s{0,4}true|[12]?>&\s{0,2}[12])\s{0,8})*$`)
+    ? new RegExp(String.raw`^(\s{0,12}(?:[^()\n'"]{1,60}\)\s{0,4})?(?:${names.map(escapeRe).join('|')})\s{1,4})(["'])((?:(?!\2)[^\\\n]|\\.){0,2000})\2\s{0,8}(?:(?:;|\|\|\s{0,4}true|[12]?>&\s{0,2}[12])\s{0,8})*$`)
     : null;
   printHelperCache = { text, re };
   return re;
@@ -2199,10 +2199,10 @@ export function scanInstallLures(text                           )               
 
 const BASE64_BLOB_RE = /\b[A-Za-z0-9+/_-]{20,}={0,2}/g;
 const DECODED_PAYLOAD_RE =
-  /(\/bin\/(ba|z|k)?sh|\b(ba|z|k)?sh\s+-c|\bcurl\b|\bwget\b|\beval\b|\bexec\b|https?:\/\/|invoke-expression|\biex\b|powershell|\bnc\b|\bncat\b|\bchmod\b|(?<!\.)\bbase64\b|\brm\s+-{1,2}[a-z]*r[a-z]*\b)/i;
+  /(\/bin\/(ba|z|k)?sh|\b(ba|z|k)?sh\s+-c|\bcurl\b|\bwget\b|\beval\b|\bexec\b|https?:\/\/|invoke-expression|\biex\b|powershell|\bnc\b|\bncat\b|\bchmod\b|(?<!\.)\bbase64\b|\brm\s+-{1,2}(?=[a-z]*r)[a-z]+\b)/i;
 
 const DECODED_COMMAND_RE =
-  /(\/bin\/(ba|z|k)?sh|\b(ba|z|k)?sh\s+-c|\bcurl\b|\bwget\b|\beval\b|\bexec\b|invoke-expression|\biex\b|powershell|\bnc\b|\bncat\b|\bchmod\b|(?<!\.)\bbase64\b|\brm\s+-{1,2}[a-z]*r[a-z]*\b|\bsystem\s*\(|\bos\.system|\bsubprocess\b)/i;
+  /(\/bin\/(ba|z|k)?sh|\b(ba|z|k)?sh\s+-c|\bcurl\b|\bwget\b|\beval\b|\bexec\b|invoke-expression|\biex\b|powershell|\bnc\b|\bncat\b|\bchmod\b|(?<!\.)\bbase64\b|\brm\s+-{1,2}(?=[a-z]*r)[a-z]+\b|\bsystem\s*\(|\bos\.system|\bsubprocess\b)/i;
 
 const HEX_ESCAPE_RUN_RE = /(?:\\x[0-9A-Fa-f]{2}){3,}/g;
 const URL_ESCAPE_RUN_RE = /(?:%[0-9A-Fa-f]{2}){3,}/g;
@@ -2446,7 +2446,7 @@ function runsFetchedFile(text        , at        , target        , mode         
   return false;
 }
 
-const TEMP_EXEC_BIT_RE = /\bchmod\s+(?:-[a-zA-Z]+\s+)*(?:[ugoa]*\+[rwXst]*x[rwXst]*|0?[0-7]?[1357][0-7]{2}|0?[0-7]?[0-7][1357][0-7]|0?[0-7]?[0-7]{2}[1357])\s+["']?((?:\/tmp|\/var\/tmp|\/dev\/shm)\/[\w.@+-]+(?:\/[\w.@+-]+){0,6})["']?(?=[\s;|&)]|$)/gm;
+const TEMP_EXEC_BIT_RE = /\bchmod(?<!(?:^|[\s;&|(`])-?chmod\s+(?:-[a-zA-Z]+\s+)*?-chmod)\s+(?:-[a-zA-Z]+\s+)*(?:[ugoa]*\+[rwXst]*x[rwXst]*|0?[0-7]?[1357][0-7]{2}|0?[0-7]?[0-7][1357][0-7]|0?[0-7]?[0-7]{2}[1357])\s+["']?((?:\/tmp|\/var\/tmp|\/dev\/shm)\/[\w.@+-]+(?:\/[\w.@+-]+){0,6})["']?(?=[\s;|&)]|$)/gm;
 
 export function scanTempDropRun(text                           , skipLine                    )                {
   if (!text) return [];
@@ -2465,7 +2465,7 @@ export function scanTempDropRun(text                           , skipLine       
 }
 
 function fetchedName(raw        , mode                            )         {
-  const name = raw.includes('(') ? raw : raw.replace(/\)+$/, '');
+  const name = raw.includes('(') ? raw : raw.replace(/(?<!\))\)+$/, '');
   return mode === 'code' ? name : name.replace(/(?<![),.:!?])[),.:!?]+$/, '');
 }
 

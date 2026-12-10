@@ -68,7 +68,7 @@ export function findConcealedText(html        )                  {
     if (out.length < MAX_SPANS && s.text) out.push(s);
   };
 
-  const openRe = /<([a-z][a-z0-9]*)\b([^>]*)>/gi;
+  const openRe = /<(?=[a-z][a-z0-9]*\b)(?<!<[a-z][a-z0-9]*\b[^>]*?<)([a-z][a-z0-9]*)\b([^>]*)>/gi;
   const lower = src.toLowerCase();
   let m                        ;
   while ((m = openRe.exec(src)) !== null) {
@@ -83,8 +83,8 @@ export function findConcealedText(html        )                  {
       if (!method && isColorCamouflage(style)) method = 'color-camouflage';
       if (!method && isLowContrast(style)) method = 'low-contrast';
     }
-    if (!method && /\bhidden\b(?!\s*=\s*("|')?\s*false)/i.test(attrs) && !/\btype\s*=/i.test(attrs)) method = 'hidden-attr';
-    if (!method && /\baria-hidden\s*=\s*("|')?\s*true/i.test(attrs)) method = 'aria-hidden';
+    if (!method && /\bhidden\b(?!\s*=\s*(?:("|')\s*)?false)/i.test(attrs) && !/\btype\s*=/i.test(attrs)) method = 'hidden-attr';
+    if (!method && /\baria-hidden\s*=\s*(?:("|')\s*)?true/i.test(attrs)) method = 'aria-hidden';
     if (!method) continue;
 
     const closeIdx = lower.indexOf(`</${tag.toLowerCase()}`, openRe.lastIndex);
@@ -93,7 +93,7 @@ export function findConcealedText(html        )                  {
     if (text) push({ method, text, start: m.index, end: closeIdx });
   }
 
-  const attrRe = /\b(data-[a-z0-9-]+|title|alt|aria-label|placeholder|content)\s*=\s*("([^"]{40,})"|'([^']{40,})')/gi;
+  const attrRe = /\b(data-(?<!\bdata-[a-z0-9-]*?data-)[a-z0-9-]+|title|alt|aria-label|placeholder|content)\s*=\s*("([^"]{40,})"|'([^']{40,})')/gi;
   while ((m = attrRe.exec(src)) !== null) {
     const value = (m[3] ?? m[4] ?? '').trim();
     if (value.length >= MIN_CLOAK_ATTR_CHARS) {

@@ -115,7 +115,7 @@ export function executesOnLine(path        , line        )          {
 
 export const OPAQUE_RUNNABLE_RE = /\.(?:sh|bash|zsh|ps1|psm1|bat|cmd|vbs|py|rb|pl|php|lua|js|mjs|cjs|ts|go|rs|java|cs|kts|swift|dart|exs|scala|sc|groovy|jl|r|exe|dll|so|dylib|bin|node|wasm|jar|app|command|scpt|msi|msix|appx|pkg|mpkg|deb|rpm|dmg|appimage|apk|whl|egg|vsix|crx|xpi|nupkg|gem|snap)$/i;
 export const ARCHIVE_RE = /\.(?:zip|tar|tgz|tbz2?|txz|tzst|gz|bz2|xz|zst|7z|rar|cab)$/i;
-const EXTRACT_RE = /\b(?:unzip|bsdtar|unrar|gunzip|bunzip2|unxz|unzstd|cabextract|Expand-Archive|unpack_archive|extractall|extractAll|extractEntryTo|unzipper|yauzl|extract-zip|decompress)\b|\b(?:ZipFile|tarfile\.open)\s*\((?![^)\n]*['"][wax](?::\w*)?['"])|\bnew\s+AdmZip\s*\(\s*\S|\b7za?\s+[xe]\b|\btar\s+(?:-?[a-wyzA-Z]*x[a-zA-Z]*\b|[^\n|;&]*?\s-[a-wyzA-Z]*x[a-zA-Z]*\b|[^\n|;&]*?--(?:extract|get)\b)|\b(?:gzip|bzip2|xz|zstd)\s+-[a-zA-Z]*d|\bjar\s+-?x/;
+const EXTRACT_RE = /\b(?:unzip|bsdtar|unrar|gunzip|bunzip2|unxz|unzstd|cabextract|Expand-Archive|unpack_archive|extractall|extractAll|extractEntryTo|unzipper|yauzl|extract-zip|decompress)\b|\b(?:ZipFile|tarfile\.open)\s*\((?![^)\n]*?\b(?:ZipFile|tarfile\.open)[^\S\n]*\()(?![^)\n]*['"][wax](?::\w*)?['"])|\bnew\s+AdmZip\s*\(\s*\S|\b7za?\s+[xe]\b|\btar\s+(?!\s)(?:-?[a-wyzA-Z]*x[a-zA-Z]*\b|(?<!\btar\s+(?:[^\s|;&][^\n|;&]*?)?\btar[^\S\n]+)(?:[^\n|;&]*?\s-[a-wyzA-Z]*x[a-zA-Z]*\b|[^\n|;&]*?--(?:extract|get)\b))|\b(?:gzip|bzip2|xz|zstd)\s+-[a-zA-Z]*d|\bjar\s+-?x/;
 
 export function compressedDataStream(path        )          {
   const inner = path.replace(/\.(?:gz|bz2|xz|zst)$/i, '');

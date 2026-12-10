@@ -80,7 +80,7 @@ const PIP_VALUE_FLAGS = ['-r', '--requirement', '-e', '--editable', '-c', '--con
 const PY_BUILD_VALUE_FLAGS = ['-o', '--outdir', '-C', '--config-setting', '--installer'];
 const LOCAL_PY_PROJECT_RE = /^(?:\.{1,2}(?:\/|$)|[\w.-]+\/)/;
 const PY_ARCHIVE_RE = /\.(?:whl|zip|tar\.gz|tgz|tar\.bz2|tar\.xz)$/i;
-const YAML_UNRESOLVED_RE = /(?:^|[\s:,[-])[&*][\w-]|^\s*<<\s*:|^\s*\?(?:\s|$)|:\s+[{!]|^\s*-\s+[{!]|^\s*(?:repos|hooks)\s*:\s*\[/m;
+const YAML_UNRESOLVED_RE = /(?:^|[\s:,[-])[&*][\w-]|^(?<!^\s+?)\s*<<\s*:|^(?<!^\s+?)\s*\?(?:\s|$)|:\s+[{!]|^(?<!^\s+?)\s*-\s+[{!]|^(?<!^\s+?)\s*(?:repos|hooks)\s*:\s*\[/m;
 const MAX_YAML_TEXT = 512 * 1024;
 const CARGO_VALUE_FLAGS = ['--manifest-path', '-p', '--package', '--bin', '--example', '--test', '--bench', '--features', '-F', '--target', '-j', '--jobs', '--profile', '--target-dir', '--color', '--message-format', '-Z', '--config', '--exclude'];
 
@@ -226,7 +226,7 @@ function tomlEntryLines(text        , table          , name        )           {
       }
       continue;
     }
-    const header = /^\s*\[(?!\[)\s*([^\]]+?)\s*\]\s*(?:#.*)?$/.exec(line);
+    const header = /^\s*\[(?!\[)\s*((?!\s)[^\]]+?(?<!\s)|\s(?=\]))\s*\]\s*(?:#.*)?$/.exec(line);
     if (header) {
       section = header[1].split('.').map((p) => p.trim().replace(/^["']|["']$/g, '')).join('.');
       if (section === `${want}.${name}`) out.push(i + 1);
@@ -305,7 +305,7 @@ function makeDb(read            , entry        , includeKey                     
         db.vars.set(define[1], block);
         continue;
       }
-      const include = /^\s*-?s?include\s+(.+)$/.exec(line);
+      const include = /^\s*-?s?include\s+(?:(?!\s)|(?=\s$))(.+)$/.exec(line);
       if (include) {
         for (const file of include[1].split(/\s+/)) if (file) load(includeKey(file), depth + 1);
         continue;
@@ -325,7 +325,7 @@ function makeDb(read            , entry        , includeKey                     
         if (assign[2] === '!=' || (/^:{1,3}=$/.test(assign[2]) && MAKE_SHELL_RE.test(assign[3]))) db.parseTime.push(...span);
         continue;
       }
-      const header = /^([^\s:=#][^:=#]*?)\s*::?(?!=)(.*)$/.exec(line);
+      const header = /^([^\s:=#][^:=#]*?(?<!\s))\s*::?(?!=)(.*)$/.exec(line);
       if (header) {
         const semi = header[2].indexOf(';');
         const deps = semi < 0 ? header[2] : header[2].slice(0, semi);
@@ -385,15 +385,15 @@ function justDb(read            , entry        , importKey                      
         continue;
       }
       if (/^(?:set|mod\??)\s|^\[/.test(trimmed)) continue;
-      const assign = /^(?:export\s+)?([A-Za-z_][\w-]*)\s*:=\s*(.*)$/.exec(trimmed);
+      const assign = /^(?:export\s+)?([A-Za-z_][\w-]*)\s*:=\s*(?!\s)(.*)$/.exec(trimmed);
       if (assign) {
         db.vars.set(assign[1], { lines: span, text: assign[2] });
         if (/`|\bshell\s*\(/.test(assign[2])) db.parseTime.push(...span);
         continue;
       }
-      const header = /^@?([A-Za-z_][\w-]*)([^:]*?):(?!=)(.*)$/.exec(trimmed);
+      const header = /^@?([A-Za-z_][\w-]*)(?![\w-])([^:]*?):(?!=)(.*)$/.exec(trimmed);
       if (!header) continue;
-      const record       = { at: span, deps: header[3].replace(/#.*$/, '').replace(/[()]/g, ' ').split(/\s+/).filter((d) => /^[A-Za-z_][\w-]*$/.test(d)), recipe: [] };
+      const record       = { at: span, deps: header[3].replace(/#(?<!#.*?#).*$/, '').replace(/[()]/g, ' ').split(/\s+/).filter((d) => /^[A-Za-z_][\w-]*$/.test(d)), recipe: [] };
       if (!db.rules.has(header[1])) db.rules.set(header[1], [record]);
       db.first ??= header[1];
       rule = record;
@@ -428,7 +428,7 @@ function yamlTokens(text        )            {
   const indentOf = (s        )         => s.length - s.trimStart().length;
   const out            = [];
   for (let n = 0; n < rows.length; n++) {
-    const raw = yamlUncommented(rows[n]).replace(/\s+$/, '');
+    const raw = yamlUncommented(rows[n]).trimEnd();
     if (!raw.trim() || /^(?:---|\.\.\.)(?:\s|$)/.test(raw)) continue;
     let col = indentOf(raw);
     let rest = raw.trim();
@@ -441,7 +441,7 @@ function yamlTokens(text        )            {
       rest = rest.slice(step);
     }
     if (!rest) continue;
-    const kv = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'#:][^:]*?)\s*:(?:\s+(.*))?$/.exec(rest);
+    const kv = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'#:][^:]*?(?<!\s))\s*:(?:\s+(?!\s)(.*))?$/.exec(rest);
     const prev = out[out.length - 1];
     if (!kv && !itemHere && prev && !prev.item && prev.value && col > prev.col) {
       prev.value += ` ${rest}`;
@@ -663,7 +663,7 @@ export function taskTargets(commands          , read            , { varDir = def
       if (key && typeof readOnce(key) === 'string') loaded.add(key);
     };
     const paths = dig(doc, ['build-system', 'backend-path']);
-    if (name && Array.isArray(paths)) for (const p of paths) if (typeof p === 'string') moduleFiles(name, [`${p.replace(/\/+$/, '')}/`]).forEach(add);
+    if (name && Array.isArray(paths)) for (const p of paths) if (typeof p === 'string') moduleFiles(name, [`${p.replace(/(?<!\/)\/+$/, '')}/`]).forEach(add);
     if (!name || name.startsWith('setuptools')) add('setup.py');
     if (name.startsWith('hatchling')) {
       for (const table of [['tool', 'hatch', 'build', 'hooks', 'custom'], ['tool', 'hatch', 'metadata', 'hooks', 'custom']]) {
@@ -681,7 +681,7 @@ export function taskTargets(commands          , read            , { varDir = def
     const verb = positional(args, PIP_VALUE_FLAGS)[0];
     if (!verb || !PIP_BUILD_VERBS.has(verb)) return;
     const local = (value        ) => {
-      const p = value.replace(/^file:(?:\/\/)?/, '').replace(/\[[^\]]*\]$/, '');
+      const p = value.replace(/^file:(?:\/\/)?/, '').replace(/\[(?<!\[[^\]]*?\[)[^\]]*\]$/, '');
       if (!LOCAL_PY_PROJECT_RE.test(p) || p.includes('://') || PY_ARCHIVE_RE.test(p)) return;
       const dir = keyOf(p, cwd);
       if (dir !== null) pyBuildFiles(dir, false);
@@ -697,7 +697,7 @@ export function taskTargets(commands          , read            , { varDir = def
           const text = key ? readOnce(key) : null;
           if (key && typeof text === 'string') {
             for (const line of text.split(/\r?\n/).slice(0, 400)) {
-              const words = segmentWords(line.replace(/(?:^|\s)#.*$/, ''));
+              const words = segmentWords(line.replace(/(?:^|\s)#(?<!(?:^|\s)#.*?[^\S\n\r\u2028\u2029]#).*$/, ''));
               if (words.length) pipRun(['install', ...words], cwd, depth + 1, dirOf(key));
             }
           }
@@ -947,7 +947,7 @@ export function taskTargets(commands          , read            , { varDir = def
     if (depth > MAX_DEPTH) return;
     let cwd                = at;
     for (const raw of String(command).split(/&&|\|\||[;|\n]/)) {
-      const ws = segmentWords(raw.replace(/^[\s({]+/, '').replace(/[\s)}]+$/, ''));
+      const ws = segmentWords(raw.replace(/^[\s({]+/, '').replace(/(?<![\s)}])[\s)}]+$/, ''));
       while (ws.length && (/^[A-Za-z_]\w*=/.test(ws[0]) || PREFIX_RE.test(ws[0]) || SHELL_KEYWORD_RE.test(ws[0]))) ws.shift();
       if (!ws.length) continue;
       if (/^(?:cd|pushd|popd)$/.test(ws[0])) {
@@ -976,7 +976,7 @@ export function runLinesText(text        , lines          , commands          ) 
       if (!keep.has(i + 1)) return '';
       const hits = forms.filter(({ c, quoted }) => line.includes(c) || line.includes(quoted)).map(({ c }) => c);
       if (hits.length) return hits.join(' ; ');
-      const bare = line.trim().replace(/^-\s+/, '').replace(/^[\w.-]+\s*:\s*/, '').replace(/^["']+|["']+$/g, '').trim();
+      const bare = line.trim().replace(/^-\s+/, '').replace(/^[\w.-]+\s*:\s*/, '').replace(/^["']+|(?<!["'])["']+$/g, '').trim();
       const parts = bare.length > 2 ? forms.map(({ c }) => c).filter((c) => c.includes(bare)) : [];
       if (!parts.length) return line;
       const lead = parts.filter((c) => c.startsWith(bare));

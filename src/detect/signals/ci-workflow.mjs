@@ -314,7 +314,7 @@ function topTernary(expr        )         {
   return -1;
 }
 
-const cleanJs = (l        ) => l.replace(JS_STRING_RE, (s) => (s.includes('${{') ? s : "''")).replace(/(^|[^:\\])\/\/.*$/, '$1');
+const cleanJs = (l        ) => l.replace(JS_STRING_RE, (s) => (s.includes('${{') ? s : "''")).replace(/(^|[^:\\])\/\/(?<!(?:^|[^:\\])\/\/.*?\/\/).*$/, '$1');
 
 function untilClose(s        )                                   {
   let depth = 0;
