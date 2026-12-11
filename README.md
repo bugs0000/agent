@@ -262,8 +262,10 @@ NoFly gets sharper with every attack pattern and every false positive people rep
   with the CVE, advisory or write-up behind it.
 - **Found a way past a rule NoFly already has?** That is a vulnerability: please report it privately, as
   [SECURITY.md](SECURITY.md) describes.
-- **Want to write code?** [CONTRIBUTING.md](CONTRIBUTING.md) covers the layout, the ground rules and how to add a
-  rule. `node --test` runs the whole suite, with zero dependencies to install.
+- **Want to write code?** Start with a [good first issue](https://github.com/nofly-org/agent/contribute).
+  [CONTRIBUTING.md](CONTRIBUTING.md) covers the layout, the ground rules and how to add a rule, and
+  [AGENTS.md](AGENTS.md) is the short version for you and your coding agent. `node --test` runs the whole suite,
+  with zero dependencies to install.
 
 Everyone taking part is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md). If NoFly stops one bad
 `curl | sh` for you, a star helps the next person find it.
